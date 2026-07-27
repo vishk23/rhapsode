@@ -17,25 +17,23 @@ The user's voice pack lives in `~/VoiceProfile/` — a layered profile
 distilled from their Rhapsode dictation archive. This skill drafts text that
 sounds like them, grounded in that pack.
 
-## Step 1 — Freshness check
+## Step 1 — Refresh the corpus
 
-```bash
-ls -l ~/VoiceProfile/corpus-full.md
-```
-
-If the corpus is **older than 7 days**, or the user asks for a refresh,
-regenerate (exclusion patterns in `~/VoiceProfile/filters.txt` re-apply
-automatically — never bypass them):
+Always regenerate at the start of the task — it takes seconds and picks up
+every dictation through this minute (exclusion patterns in
+`~/VoiceProfile/filters.txt` re-apply automatically — never bypass them):
 
 ```bash
 python3 RHAPSODE_REPO/Tools/voice-profile/extract.py --source voicebank --out ~/VoiceProfile/corpus-full.md
 python3 RHAPSODE_REPO/Tools/voice-profile/extract.py
 ```
 
-The corpus regenerates in seconds. The curated files (VOICE/LEXICON/PATTERNS)
-only need rebuilding when the corpus has grown substantially or the user
-asks — follow `RHAPSODE_REPO/Tools/voice-profile/PROFILE_GUIDE.md` exactly.
-If the curated files don't exist yet, offer to build them now via that guide.
+Report the corpus stats line so the user sees what the draft is grounded on.
+The curated files (VOICE/LEXICON/PATTERNS) only need rebuilding when the
+corpus has grown substantially since their last build (check the stats in
+their headers; ~50% growth is the trigger) or the user asks — that's a
+bigger job: follow `RHAPSODE_REPO/Tools/voice-profile/PROFILE_GUIDE.md`
+exactly. If the curated files don't exist yet, offer to build them now.
 
 ## Step 2 — Load the pack
 
