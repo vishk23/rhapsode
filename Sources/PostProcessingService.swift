@@ -140,7 +140,7 @@ Behavior:
     private let preferredFallbackModel: String
     private let instructionExecutionGuardEnabled: Bool
     private let defaultModel = "openai/gpt-oss-20b"
-    private let defaultFallbackModel = "meta-llama/llama-4-scout-17b-16e-instruct"
+    private let defaultFallbackModel = "qwen/qwen3.8-27b"
     private let defaultModelReasoningEffort = "low"
     private let postProcessingMaxCompletionTokens = 4096
     private var postProcessingTimeoutSeconds: TimeInterval {
@@ -367,8 +367,9 @@ Behavior:
                 // The cooldown was already registered inside process() when the 429 was
                 // detected — for the fallback attempt too — so here we only switch models.
                 shouldFallback = true
-            case .requestFailed(let statusCode, _):
+            case .requestFailed(let statusCode, let body):
                 shouldFallback = statusCode == 429
+                    || ModelConfiguration.isModelUnavailable(statusCode: statusCode, body: body)
             case .emptyOutput:
                 // Empty output is a soft failure; try the other model once before giving up.
                 shouldFallback = true
@@ -450,6 +451,8 @@ Behavior:
                 // The cooldown was already registered inside processCommandTransform() when the
                 // 429 was detected — for the fallback attempt too — so here we only switch models.
                 shouldFallback = true
+            case .requestFailed(let statusCode, let body):
+                shouldFallback = ModelConfiguration.isModelUnavailable(statusCode: statusCode, body: body)
             case .emptyOutput:
                 // Empty output is a soft failure; try the other model once before giving up.
                 shouldFallback = true
@@ -820,8 +823,9 @@ Model: \(model)
         } catch let error as PostProcessingError {
             let shouldFallback: Bool
             switch error {
-            case .requestFailed(let statusCode, _):
+            case .requestFailed(let statusCode, let body):
                 shouldFallback = statusCode == 429
+                    || ModelConfiguration.isModelUnavailable(statusCode: statusCode, body: body)
             case .emptyOutput:
                 shouldFallback = true
             default:

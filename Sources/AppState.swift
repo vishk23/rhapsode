@@ -296,9 +296,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         ("ca", "Catalan")
     ]
     static let defaultPostProcessingModel = "openai/gpt-oss-20b"
-    static let defaultPostProcessingFallbackModel = "meta-llama/llama-4-scout-17b-16e-instruct"
-    static let defaultContextModel = "qwen/qwen3.6-27b"
-    private static let deprecatedDefaultContextModel = "meta-llama/llama-4-scout-17b-16e-instruct"
+    static let defaultPostProcessingFallbackModel = "qwen/qwen3.8-27b"
+    static let defaultContextModel = "qwen/qwen3.8-27b"
     private static let trailingPressEnterCommandPattern = try! NSRegularExpression(
         pattern: #"(?i)(?:^|[ \t\r\n,;:\-]+)press[ \t\r\n]+enter[\s\p{P}]*$"#
     )
@@ -714,9 +713,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let transcriptionModel = UserDefaults.standard.string(forKey: transcriptionModelStorageKey) ?? Self.defaultTranscriptionModel
         let transcriptionAPIURL = Self.loadOptionalStoredAPIValue(account: transcriptionAPIURLStorageKey)
         let transcriptionAPIKey = Self.loadStoredAPIKey(account: transcriptionAPIKeyStorageKey)
-        let postProcessingModel = UserDefaults.standard.string(forKey: postProcessingModelStorageKey) ?? Self.defaultPostProcessingModel
-        let postProcessingFallbackModel = UserDefaults.standard.string(forKey: postProcessingFallbackModelStorageKey) ?? Self.defaultPostProcessingFallbackModel
-        let contextModel = Self.loadStoredContextModel(key: contextModelStorageKey)
+        let postProcessingModel = Self.loadStoredModel(key: postProcessingModelStorageKey, baseURL: apiBaseURL) ?? Self.defaultPostProcessingModel
+        let postProcessingFallbackModel = Self.loadStoredModel(key: postProcessingFallbackModelStorageKey, baseURL: apiBaseURL) ?? Self.defaultPostProcessingFallbackModel
+        let contextModel = Self.loadStoredContextModel(key: contextModelStorageKey, baseURL: apiBaseURL)
         let shortcuts = Self.loadShortcutConfiguration(
             holdKey: holdShortcutStorageKey,
             toggleKey: toggleShortcutStorageKey,
@@ -961,17 +960,22 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return defaultAPIBaseURL
     }
 
-    private static func loadStoredContextModel(key: String) -> String {
-        guard let stored = UserDefaults.standard.string(forKey: key) else {
+    /// Loads a saved model choice, moving it off any model Groq has since retired.
+    private static func loadStoredModel(key: String, baseURL: String) -> String? {
+        guard let stored = UserDefaults.standard.string(forKey: key) else { return nil }
+        let current = ModelConfiguration.replacingRetiredModel(stored, baseURL: baseURL)
+        if current != stored {
+            UserDefaults.standard.set(current, forKey: key)
+        }
+        return current
+    }
+
+    private static func loadStoredContextModel(key: String, baseURL: String) -> String {
+        guard let stored = loadStoredModel(key: key, baseURL: baseURL) else {
             return defaultContextModel
         }
 
         let trimmed = stored.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == deprecatedDefaultContextModel {
-            UserDefaults.standard.set(defaultContextModel, forKey: key)
-            return defaultContextModel
-        }
-
         return trimmed.isEmpty ? defaultContextModel : trimmed
     }
 

@@ -9,22 +9,36 @@ public struct ModelConfig {
 
 public struct ModelConfiguration {
     public static let llmModels = [
-        "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant",
-        "meta-llama/llama-4-scout-17b-16e-instruct",
         "openai/gpt-oss-20b",
         "openai/gpt-oss-120b",
         "openai/gpt-oss-safeguard-20b",
-        "qwen/qwen3-32b",
-        "qwen/qwen3.6-27b",
-        "allam-2-7b",
-        "groq/compound",
-        "groq/compound-mini",
-        "canopylabs/orpheus-arabic-saudi",
-        "canopylabs/orpheus-v1-english",
-        "meta-llama/llama-prompt-guard-2-22m",
-        "meta-llama/llama-prompt-guard-2-86m"
+        "qwen/qwen3.8-27b"
     ]
+
+    /// Models Groq has shut down, mapped to the replacement it recommends.
+    /// https://console.groq.com/docs/deprecations
+    private static let retiredGroqModels = [
+        "qwen/qwen3.6-27b": "qwen/qwen3.8-27b",
+        "qwen/qwen3-32b": "qwen/qwen3.8-27b",
+        "meta-llama/llama-4-scout-17b-16e-instruct": "qwen/qwen3.8-27b",
+        "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+        "llama-3.1-8b-instant": "openai/gpt-oss-20b"
+    ]
+
+    /// Swaps a saved model Groq has retired for its replacement. Other providers may
+    /// still serve the same ID, so selections for any other host are left alone.
+    public static func replacingRetiredModel(_ model: String, baseURL: String) -> String {
+        guard let host = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased(),
+              host == "api.groq.com" else { return model }
+        let key = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return retiredGroqModels[key] ?? model
+    }
+
+    /// True when the provider says the model itself is gone, so another model may still work.
+    public static func isModelUnavailable(statusCode: Int, body: String) -> Bool {
+        guard statusCode == 400 || statusCode == 404 else { return false }
+        return body.contains("model_decommissioned") || body.contains("model_not_found")
+    }
 
     public static let transcriptionModels = [
         "whisper-large-v3",
@@ -37,6 +51,7 @@ public struct ModelConfiguration {
         // Normalize providerless aliases
         if cleanModel == "qwen3-32b" { cleanModel = "qwen/qwen3-32b" }
         else if cleanModel == "qwen3.6-27b" { cleanModel = "qwen/qwen3.6-27b" }
+        else if cleanModel == "qwen3.8-27b" { cleanModel = "qwen/qwen3.8-27b" }
         else if cleanModel == "gpt-oss-20b" { cleanModel = "openai/gpt-oss-20b" }
         else if cleanModel == "gpt-oss-120b" { cleanModel = "openai/gpt-oss-120b" }
         else if cleanModel == "gpt-oss-safeguard-20b" { cleanModel = "openai/gpt-oss-safeguard-20b" }
@@ -70,11 +85,12 @@ public struct ModelConfiguration {
                 includeReasoning: nil,
                 shouldStripThinkTags: true
             )
-        } else if cleanModel == "qwen/qwen3.6-27b" {
+        } else if cleanModel == "qwen/qwen3.8-27b" || cleanModel == "qwen/qwen3.6-27b" {
+            // Thinking is off: these calls sit between speaking and pasting.
             return ModelConfig(
                 maxCompletionTokens: nil,
-                reasoningEffort: nil,
-                includeReasoning: nil,
+                reasoningEffort: "none",
+                includeReasoning: false,
                 shouldStripThinkTags: true
             )
         } else if cleanModel == "llama-3.1-8b-instant" {

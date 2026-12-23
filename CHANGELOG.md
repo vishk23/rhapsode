@@ -8,6 +8,18 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [Unreleased]
+
+### Fixed
+
+- **Screen context works again.** Groq shut down `qwen/qwen3.6-27b` on September
+  14, so every dictation silently lost its screen names and activity summary. The
+  context model is now `qwen/qwen3.8-27b`, with thinking turned off for speed.
+- **Cleanup has a working backup model again.** The previous one was retired in
+  July. A retired or missing model now triggers the backup instead of skipping it.
+- Saved Groq model choices move to their replacements automatically, retired
+  models are gone from Settings, and context failures are now logged.
+
 ## [0.5.3] - 2026-07-15
 
 ### Fixed

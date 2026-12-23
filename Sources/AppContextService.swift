@@ -1,4 +1,5 @@
 import Foundation
+import os.log
 import ApplicationServices
 import AppKit
 import ScreenCaptureKit
@@ -30,8 +31,10 @@ struct AppContext {
     }
 }
 
+private let contextLog = OSLog(subsystem: "com.vishk23.rhapsode", category: "Context")
+
 final class AppContextService {
-    static let defaultContextModel = "qwen/qwen3.6-27b"
+    static let defaultContextModel = "qwen/qwen3.8-27b"
     static let defaultContextPrompt = """
 You are a context synthesis assistant for a speech-to-text pipeline.
 Given app/window metadata and an optional screenshot, output exactly two labelled sections.
@@ -270,7 +273,7 @@ Selected text: \(selectedText ?? "None")
 
             let fullPrompt = "Model: \(model)\n\n[System]\n\(contextSystemPrompt)\n[User]\n\(userMessageDescription)"
 
-            let payload: [String: Any] = [
+            var payload: [String: Any] = [
                 "model": model,
                 "temperature": 0.2,
                 "messages": [
@@ -278,6 +281,9 @@ Selected text: \(selectedText ?? "None")
                     ["role": "user", "content": userMessage]
                 ]
             ]
+            let config = ModelConfiguration.config(for: model)
+            if let effort = config.reasoningEffort { payload["reasoning_effort"] = effort }
+            if let include = config.includeReasoning { payload["include_reasoning"] = include }
 
             request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
             let (data, response) = try await LLMAPITransport.data(for: request)
@@ -285,6 +291,7 @@ Selected text: \(selectedText ?? "None")
                 return nil
             }
             guard httpResponse.statusCode == 200 else {
+                os_log(.error, log: contextLog, "context model %{public}@ failed with HTTP %d", model, httpResponse.statusCode)
                 return nil
             }
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -298,6 +305,7 @@ Selected text: \(selectedText ?? "None")
             guard let parsed = Self.parseContextResponse(from: content, model: model) else { return nil }
             return (activity: parsed.activity, screenNames: parsed.screenNames, prompt: fullPrompt)
         } catch {
+            os_log(.error, log: contextLog, "context request failed: %{public}@", error.localizedDescription)
             return nil
         }
     }
