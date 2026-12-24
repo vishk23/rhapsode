@@ -16,6 +16,11 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
   loaded and handles dictation without the network. The cloud steps in for languages
   it doesn't know, or if it fails or hears nothing. Without it, the cloud goes first
   and on-device Whisper takes over after 1.2 to 3 seconds instead of 4.
+- **Double-tap the hold shortcut (Fn) for hands-free.** It keeps recording after you let
+  go; press again to stop. The overlay shows how to stop and has a Cancel button.
+- **Text goes back to the field where you started talking**, even if you have since
+  clicked elsewhere. If that field is gone, the text stays on the clipboard and
+  Rhapsode says so. Both can be turned off in Settings.
 - Escape now cancels hold-to-talk recordings, not just toggle ones.
 - Rhapsode says when the mic delivered nothing, names each word it learns, and plays
   a sound if you press the shortcut while it is still working on the last dictation.
