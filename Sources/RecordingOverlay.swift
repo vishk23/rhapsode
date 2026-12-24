@@ -1059,10 +1059,9 @@ struct RecordingOverlayView: View {
     let onStopButtonPressed: () -> Void
     let onUpdateOverlayPressed: () -> Void
 
-    // Left-slot width: wide enough for the full mode chip (icon + label).
-    // When no chip is present, the slot still balances the right stop-button
-    // slot so the waveform stays visually centered.
-    private let sideSlotWidth: CGFloat = 54
+    // A locked recording has the chip and the stop button either side of the
+    // waveform. Wider slots push the stop button off a notch-width pill.
+    private var sideSlotWidth: CGFloat { state.showsLockedControls ? 26 : 54 }
 
     private var showsLiveRecordingContent: Bool {
         state.phase == .recording
@@ -1086,7 +1085,9 @@ struct RecordingOverlayView: View {
                 // regardless of whether the mode chip or stop button are shown.
                 HStack(spacing: 0) {
                     // Left slot — mode chip (+ command-mode pencil above it when both active).
-                    Group {
+                    ZStack {
+                        // Keeps the slot when there is no chip, so the waveform stays centered.
+                        if state.showsLockedControls { Color.clear }
                         if (state.phase == .initializing || state.phase == .recording),
                            let modeName = state.dictationModeName {
                             VStack(spacing: 2) {
