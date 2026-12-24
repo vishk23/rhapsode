@@ -905,11 +905,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         doubleTapHandsFreeEnabled = UserDefaults.standard.object(forKey: doubleTapHandsFreeStorageKey) as? Bool ?? true
         pasteWhereStartedEnabled = UserDefaults.standard.object(forKey: pasteWhereStartedStorageKey) as? Bool ?? true
 
-        overlayManager.onCancelButtonPressed = { [weak self] in
-            DispatchQueue.main.async {
-                self?.cancelRecordingSession()
-            }
-        }
         overlayManager.onStopButtonPressed = { [weak self] in
             DispatchQueue.main.async {
                 self?.handleOverlayStopButtonPressed()
@@ -2129,7 +2124,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         case .switchedToToggle:
             if isRecording {
                 activeRecordingTriggerMode = .toggle
-                updateOverlayStopHint()
                 overlayManager.setRecordingTriggerMode(.toggle, animated: true)
             } else if pendingShortcutStartMode != nil {
                 pendingShortcutStartMode = .toggle
@@ -2154,11 +2148,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         case .discard:
             cancelRecordingSession(quietly: true)
         }
-    }
-
-    private func updateOverlayStopHint() {
-        let binding = shortcutSessionController.holdShortcutStops ? holdShortcut : toggleShortcut
-        overlayManager.setStopHint(RecordingStopHint.text(for: binding))
     }
 
     private func handleEscapeKeyPress() -> Bool {
@@ -2468,7 +2457,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
 
         currentSessionIntent = resolvedIntent
-        updateOverlayStopHint()
         overlayManager.setRecordingTriggerMode(triggerMode, animated: false)
         return true
     }

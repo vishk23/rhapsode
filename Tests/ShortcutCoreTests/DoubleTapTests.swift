@@ -186,10 +186,4 @@ final class DoubleTapTests: XCTestCase {
         }
         XCTAssertEqual(actions, [.start(.hold), awaiting, .switchedToToggle, .stop])
     }
-
-    func testStopHint() {
-        XCTAssertEqual(RecordingStopHint.text(for: .defaultHold), "Fn to stop")
-        XCTAssertEqual(RecordingStopHint.text(for: .defaultToggle), "⌘Fn to stop")
-        XCTAssertEqual(RecordingStopHint.text(for: .disabled), "Locked")
-    }
 }
