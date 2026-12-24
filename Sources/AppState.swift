@@ -241,6 +241,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let contextScreenshotMaxDimensionStorageKey = "context_screenshot_max_dimension"
     private let shortcutStartDelayStorageKey = "shortcut_start_delay"
     private let preserveClipboardStorageKey = "preserve_clipboard"
+    private let doubleTapHandsFreeStorageKey = "double_tap_hands_free"
+    private let pasteWhereStartedStorageKey = "paste_where_started"
     private let preserveExactWordingStorageKey = "preserve_exact_wording"
     private let keepDictationInClipboardHistoryStorageKey = "keep_dictation_in_clipboard_history"
     private let pressEnterVoiceCommandStorageKey = "press_enter_voice_command_enabled"
@@ -520,6 +522,18 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    @Published var doubleTapHandsFreeEnabled: Bool = true {
+        didSet {
+            UserDefaults.standard.set(doubleTapHandsFreeEnabled, forKey: doubleTapHandsFreeStorageKey)
+        }
+    }
+
+    @Published var pasteWhereStartedEnabled: Bool = true {
+        didSet {
+            UserDefaults.standard.set(pasteWhereStartedEnabled, forKey: pasteWhereStartedStorageKey)
+        }
+    }
+
     @Published var preserveClipboard: Bool {
         didSet {
             UserDefaults.standard.set(preserveClipboard, forKey: preserveClipboardStorageKey)
@@ -688,6 +702,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let voiceBank = VoiceBank(baseDirectory: AppState.appSupportBaseDirectory())
     private let shortcutSessionController = DictationShortcutSessionController()
     private var activeRecordingTriggerMode: RecordingTriggerMode?
+    private var dictationStartTarget: PasteTarget?
     private var currentSessionIntent: SessionIntent = .dictation
     private var pendingSelectionSnapshot: AppSelectionSnapshot?
     private var pendingManualCommandInvocation = false
@@ -887,6 +902,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
             persistOptionalShortcut(savedCopyAgainCustomShortcut.binding, key: savedCopyAgainCustomShortcutStorageKey)
         }
 
+        doubleTapHandsFreeEnabled = UserDefaults.standard.object(forKey: doubleTapHandsFreeStorageKey) as? Bool ?? true
+        pasteWhereStartedEnabled = UserDefaults.standard.object(forKey: pasteWhereStartedStorageKey) as? Bool ?? true
+
+        overlayManager.onCancelButtonPressed = { [weak self] in
+            DispatchQueue.main.async {
+                self?.cancelRecordingSession()
+            }
+        }
         overlayManager.onStopButtonPressed = { [weak self] in
             DispatchQueue.main.async {
                 self?.handleOverlayStopButtonPressed()
@@ -1987,8 +2010,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
     func startHotkeyMonitoring() {
         shouldMonitorHotkeys = true
         hotkeyManager.onShortcutEvent = { [weak self] event in
+            // Read now: by the time the main queue gets to it, another key may have moved it.
+            guard let time = self?.hotkeyManager.eventTime else { return }
             DispatchQueue.main.async {
-                self?.handleShortcutEvent(event)
+                self?.handleShortcutEvent(event, at: time)
+            }
+        }
+        hotkeyManager.onOtherKeyPressed = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, let action = self.shortcutSessionController.otherKeyPressed() else { return }
+                self.perform(action)
             }
         }
         hotkeyManager.onEscapeKeyPressed = { [weak self] in
@@ -2010,6 +2041,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         hotkeyMonitoringErrorMessage = nil
         hotkeyManager.onShortcutEvent = nil
         hotkeyManager.onEscapeKeyPressed = nil
+        hotkeyManager.onOtherKeyPressed = nil
         hotkeyManager.stop()
     }
 
@@ -2054,13 +2086,23 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    private func handleShortcutEvent(_ event: ShortcutEvent) {
+    private func handleShortcutEvent(_ event: ShortcutEvent, at time: TimeInterval) {
         if event == .copyAgainTriggered {
             copyLastTranscriptToPasteboard()
             return
         }
 
-        guard let action = shortcutSessionController.handle(event: event, isTranscribing: isTranscribing) else {
+        // A second press that came too late starts over rather than locking.
+        if let expired = shortcutSessionController.expireSecondTap(at: time) {
+            perform(expired)
+        }
+
+        guard let action = shortcutSessionController.handle(
+            event: event,
+            isTranscribing: isTranscribing,
+            doubleTapEnabled: doubleTapHandsFreeEnabled,
+            time: time
+        ) else {
             // Say so, or the user talks into a recording that never started.
             if isTranscribing, event == .holdActivated || event == .toggleActivated {
                 playAlertSound(named: "Sosumi")
@@ -2068,6 +2110,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return
         }
 
+        perform(action)
+    }
+
+    private func perform(_ action: DictationShortcutAction) {
         switch action {
         case .start(let mode):
             os_log(.info, log: recordingLog, "Shortcut start fired for mode %{public}@", mode.rawValue)
@@ -2083,11 +2129,36 @@ final class AppState: ObservableObject, @unchecked Sendable {
         case .switchedToToggle:
             if isRecording {
                 activeRecordingTriggerMode = .toggle
+                updateOverlayStopHint()
                 overlayManager.setRecordingTriggerMode(.toggle, animated: true)
             } else if pendingShortcutStartMode != nil {
                 pendingShortcutStartMode = .toggle
+                // A tap paused the delayed start; the second press confirms it.
+                if pendingShortcutStartTask == nil {
+                    pendingShortcutStartMode = nil
+                    startRecording(triggerMode: .toggle)
+                }
             }
+        case .awaitSecondTap(let window):
+            // A tap shorter than the start delay records only if confirmed.
+            pendingShortcutStartTask?.cancel()
+            pendingShortcutStartTask = nil
+            // Stale timers are harmless: the controller checks its own deadline.
+            DispatchQueue.main.asyncAfter(deadline: .now() + window + 0.01) { [weak self] in
+                guard let self,
+                      let action = self.shortcutSessionController.expireSecondTap(
+                        at: ProcessInfo.processInfo.systemUptime
+                      ) else { return }
+                self.perform(action)
+            }
+        case .discard:
+            cancelRecordingSession(quietly: true)
         }
+    }
+
+    private func updateOverlayStopHint() {
+        let binding = shortcutSessionController.holdShortcutStops ? holdShortcut : toggleShortcut
+        overlayManager.setStopHint(RecordingStopHint.text(for: binding))
     }
 
     private func handleEscapeKeyPress() -> Bool {
@@ -2110,10 +2181,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// trigger shortcut to be fully released.
     func copyLastTranscriptToPasteboard() {
         guard !lastTranscript.isEmpty else { return }
-        let pendingClipboardRestore = writeTranscriptToPasteboard(lastTranscript)
-        pasteAtCursorWhenShortcutReleased { [weak self] in
-            self?.restoreClipboardIfNeeded(pendingClipboardRestore)
-        }
+        deliver(lastTranscript, startTarget: nil, pressEnter: false, learnCorrections: false)
     }
 
     func toggleRecording() {
@@ -2132,7 +2200,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         stopAndTranscribe()
     }
 
-    private func cancelRecordingSession() {
+    /// `quietly` is for a lone tap, which the user did not mean as a dictation.
+    private func cancelRecordingSession(quietly: Bool = false) {
         guard pendingShortcutStartMode != nil || activeRecordingTriggerMode != nil else { return }
 
         cancelPendingShortcutStart()
@@ -2150,7 +2219,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         isRecording = false
         errorMessage = nil
         debugStatusMessage = "Cancelled"
-        statusText = "Cancelled"
+        statusText = quietly ? "Ready" : "Cancelled"
         overlayManager.dismiss()
         tearDownRealtimeService()
         audioRecorder.cancelRecording()
@@ -2399,6 +2468,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
 
         currentSessionIntent = resolvedIntent
+        updateOverlayStopHint()
         overlayManager.setRecordingTriggerMode(triggerMode, animated: false)
         return true
     }
@@ -2581,6 +2651,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         clearPendingOverlayDismissToken()
         errorMessage = nil
 
+        dictationStartTarget = pasteWhereStartedEnabled ? FocusInspector.captureStart() : nil
         isRecording = true
         statusText = "Starting..."
         hasShownScreenshotPermissionAlert = false
@@ -3103,6 +3174,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         activeRecordingTriggerMode = nil
         let sessionIntent = currentSessionIntent
         currentSessionIntent = .dictation
+        let startTarget = dictationStartTarget
+        dictationStartTarget = nil
         audioRecorder.onRecordingReady = nil
         audioRecorder.onRecordingFailure = nil
         audioLevelCancellable?.cancel()
@@ -3325,7 +3398,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 self.overlayManager.dismiss()
                             }
                             if shouldPressEnterAfterPaste {
-                                self.pressEnterWhenShortcutReleased()
+                                self.pressEnterWhenShortcutReleased(startTarget: startTarget)
                             }
                         } else {
                             self.statusText = completionStatusText
@@ -3343,17 +3416,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 }
                             }
 
-                            let pendingClipboardRestore = self.writeTranscriptToPasteboard(trimmedFinalTranscript)
-                            self.pasteAtCursorWhenShortcutReleased {
-                                self.scheduleCorrectionLearning(pastedTranscript: trimmedFinalTranscript)
-                                if shouldPressEnterAfterPaste {
-                                    self.pressEnterAfterPaste {
-                                        self.restoreClipboardIfNeeded(pendingClipboardRestore)
-                                    }
-                                } else {
-                                    self.restoreClipboardIfNeeded(pendingClipboardRestore)
-                                }
-                            }
+                            self.deliver(
+                                trimmedFinalTranscript,
+                                startTarget: startTarget,
+                                pressEnter: shouldPressEnterAfterPaste,
+                                learnCorrections: true
+                            )
                         }
 
                         self.audioRecorder.cleanup()
@@ -3858,18 +3926,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// checkpoints, word-diffs against what was pasted, and adds phonetically-close
     /// substitutions to the custom dictionary. Silent no-op when the field can't be
     /// read (secure fields, web areas, message already sent).
-    private func scheduleCorrectionLearning(pastedTranscript: String) {
+    private func scheduleCorrectionLearning(pastedTranscript: String, field: AXUIElement) {
         correctionLearnGeneration += 1
         let generation = correctionLearnGeneration
         let pasted = pastedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard pasted.count >= 12 else { return } // too short to align reliably
-
-        let systemWide = AXUIElementCreateSystemWide()
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
-              let rawFocused = focusedRef,
-              CFGetTypeID(rawFocused) == AXUIElementGetTypeID() else { return }
-        let field = unsafeDowncast(rawFocused as AnyObject, to: AXUIElement.self)
 
         attemptCorrectionLearning(field: field, pasted: pasted, generation: generation, remainingDelays: [8.0, 12.0])
     }
@@ -3927,39 +3988,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
         os_log(.info, log: recordingLog, "learned vocabulary from user edit: %{public}@", fresh.joined(separator: ", "))
     }
 
-    /// Reads the character immediately before the insertion point in the focused
-    /// text element, so the paste can decide whether it needs a leading space.
-    /// Returns nil when there is no selection range, the caret is at position 0,
-    /// or the app doesn't expose AX text APIs (secure fields included).
-    private func characterBeforeInsertionPoint() -> Character? {
-        let systemWide = AXUIElementCreateSystemWide()
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
-              let rawFocused = focusedRef,
-              CFGetTypeID(rawFocused) == AXUIElementGetTypeID() else { return nil }
-        let focused = unsafeDowncast(rawFocused as AnyObject, to: AXUIElement.self)
-
-        var rangeRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(focused, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-              let rawRange = rangeRef,
-              CFGetTypeID(rawRange) == AXValueGetTypeID() else { return nil }
-        var selection = CFRange()
-        guard AXValueGetValue(unsafeDowncast(rawRange as AnyObject, to: AXValue.self), .cfRange, &selection),
-              selection.location > 0 else { return nil }
-
-        var beforeRange = CFRange(location: selection.location - 1, length: 1)
-        guard let beforeValue = AXValueCreate(.cfRange, &beforeRange) else { return nil }
-        var stringRef: CFTypeRef?
-        guard AXUIElementCopyParameterizedAttributeValue(
-            focused,
-            kAXStringForRangeParameterizedAttribute as CFString,
-            beforeValue,
-            &stringRef
-        ) == .success, let string = stringRef as? String else { return nil }
-        return string.first
-    }
-
-    private func writeTranscriptToPasteboard(_ transcript: String) -> PendingClipboardRestore? {
+    private func writeTranscriptToPasteboard(
+        _ transcript: String,
+        precedingCharacter: Character?
+    ) -> PendingClipboardRestore? {
         let pasteboard = NSPasteboard.general
         let snapshot = preserveClipboard ? PreservedPasteboardSnapshot(pasteboard: pasteboard) : nil
 
@@ -3975,7 +4007,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // Prepend a space when dictating mid-text directly after a word or closing
         // punctuation, so the paste doesn't jam against existing content.
         if SmartSpacing.needsLeadingSpace(
-            precedingCharacter: characterBeforeInsertionPoint(),
+            precedingCharacter: precedingCharacter,
             transcript: textToWrite
         ) {
             textToWrite = " " + textToWrite
@@ -4058,17 +4090,61 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    private func pasteAtCursorWhenShortcutReleased(completion: (() -> Void)? = nil) {
+    private static let copiedInsteadStatus = "Copied. Press Cmd-V to paste."
+
+    /// Pastes into the field the dictation started in, or leaves the text on the
+    /// clipboard when there is no safe place for it.
+    private func deliver(
+        _ transcript: String,
+        startTarget: PasteTarget?,
+        pressEnter shouldPressEnter: Bool,
+        learnCorrections: Bool
+    ) {
         performAfterShortcutReleased { [weak self] in
-            self?.pasteAtCursor()
-            completion?()
+            FocusInspector.resolve(start: startTarget) { destination in
+                guard let self else { return }
+                switch destination {
+                case .keepOnClipboard:
+                    // No restore: the clipboard is where the dictation now lives.
+                    _ = self.writeTranscriptToPasteboard(transcript, precedingCharacter: nil)
+                    self.announceCopiedInstead()
+                case .paste(let field, let precedingCharacter):
+                    let pendingClipboardRestore = self.writeTranscriptToPasteboard(
+                        transcript,
+                        precedingCharacter: precedingCharacter
+                    )
+                    self.pasteAtCursor()
+                    if learnCorrections, let field {
+                        self.scheduleCorrectionLearning(pastedTranscript: transcript, field: field)
+                    }
+                    if shouldPressEnter {
+                        self.pressEnterAfterPaste {
+                            self.restoreClipboardIfNeeded(pendingClipboardRestore)
+                        }
+                    } else {
+                        self.restoreClipboardIfNeeded(pendingClipboardRestore)
+                    }
+                }
+            }
         }
     }
 
-    private func pressEnterWhenShortcutReleased(completion: (() -> Void)? = nil) {
+    private func announceCopiedInstead() {
+        statusText = Self.copiedInsteadStatus
+        scheduleReadyStatusReset(after: 3, matching: [Self.copiedInsteadStatus])
+        // A new recording owns the overlay.
+        guard !isRecording, !isTranscribing else { return }
+        clearPendingOverlayDismissToken()
+        overlayManager.showNotice(Self.copiedInsteadStatus, icon: "doc.on.clipboard")
+    }
+
+    private func pressEnterWhenShortcutReleased(startTarget: PasteTarget?) {
         performAfterShortcutReleased { [weak self] in
-            self?.pressEnter()
-            completion?()
+            // Return in the wrong place can send something, so it follows the same rules.
+            FocusInspector.resolve(start: startTarget) { destination in
+                guard case .paste = destination else { return }
+                self?.pressEnter()
+            }
         }
     }
 

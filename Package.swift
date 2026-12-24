@@ -21,6 +21,12 @@ let package = Package(
         ),
         .executableTarget(name: "replay", dependencies: ["Transcription"], path: "Tools/replay"),
         .executableTarget(name: "corpus-eval", dependencies: ["Transcription"], path: "Tools/corpus-eval"),
+        .target(name: "ShortcutCore", path: "Sources/ShortcutCore"),
+        .testTarget(
+            name: "ShortcutCoreTests",
+            dependencies: ["ShortcutCore"],
+            path: "Tests/ShortcutCoreTests"
+        ),
         .target(name: "DictationModeKit", path: "Sources/DictationModes"),
         .testTarget(
             name: "DictationModeKitTests",

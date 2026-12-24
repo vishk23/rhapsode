@@ -10,6 +10,13 @@ final class HotkeyManager {
 
     var onShortcutEvent: ((ShortcutEvent) -> Void)?
     var onEscapeKeyPressed: (() -> Bool)?
+    /// A key that is part of no shortcut went down.
+    var onOtherKeyPressed: (() -> Void)?
+
+    /// When the key event being delivered happened, on the systemUptime clock.
+    var eventTime: TimeInterval {
+        backend.lastEventTimestamp ?? ProcessInfo.processInfo.systemUptime
+    }
 
     var currentPressedModifiers: ShortcutModifiers {
         inputState.currentModifiers
@@ -58,6 +65,10 @@ final class HotkeyManager {
         inputState = result.state
         for event in result.emittedEvents {
             onShortcutEvent?(event)
+        }
+        if case .keyChanged(_, true, false) = event,
+           result.emittedEvents.isEmpty, result.consumeDecision == .passthrough {
+            onOtherKeyPressed?()
         }
         return result.consumeDecision
     }

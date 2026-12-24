@@ -1110,6 +1110,14 @@ struct GeneralSettingsView: View {
 
             Divider()
 
+            Toggle("Double-tap for hands-free", isOn: $appState.doubleTapHandsFreeEnabled)
+
+            Text("Tap the Hold to Talk shortcut twice to keep recording without holding it. Press it again to stop, or Esc to cancel.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Shortcut Start Delay")
@@ -1375,6 +1383,15 @@ struct GeneralSettingsView: View {
 
     private var clipboardSection: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Toggle("Paste where you started", isOn: $appState.pasteWhereStartedEnabled)
+
+            Text("If you switch away while dictating, \(AppName.displayName) goes back to the field you started in. If it can't, the text stays on your clipboard.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+                .padding(.vertical, 2)
+
             Toggle("Preserve clipboard after paste", isOn: $appState.preserveClipboard)
 
             Text("\(AppName.displayName) will temporarily place the transcript on your clipboard to paste it, then restore whatever was there before. If you copy something else before the restore happens, \(AppName.displayName) leaves it alone.")
