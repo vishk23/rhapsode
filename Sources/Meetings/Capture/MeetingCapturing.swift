@@ -13,7 +13,8 @@ protocol MeetingCapturing: AnyObject {
     /// Writes `mic.caf` and `system.caf` (16 kHz mono PCM16) into `directory` as audio
     /// arrives, readable even after a crash. File position equals meeting time, so gaps
     /// (pause, device change) are padded with silence. Throws only if neither track starts.
-    func start(directory: URL, microphoneUID: String?) async throws
+    /// `offset` goes on with the files already there, at that many seconds into the meeting.
+    func start(directory: URL, microphoneUID: String?, continuingAt offset: TimeInterval?) async throws
     func pause()
     func resume()
     /// Finishes both files.

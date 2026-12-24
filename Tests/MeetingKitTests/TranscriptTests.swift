@@ -78,6 +78,31 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(live.segments.map(\.text), ["Earlier.", said])
     }
 
+    /// The cost of one more piece must not grow until a long meeting slows the Mac down.
+    func testLiveTranscriptStaysQuickInAnEightHourMeeting() {
+        var live = LiveTranscript()
+        var mic = Loudness(), call = Loudness()
+        let second = [Float](repeating: 0.1, count: 16_000)
+        var slowest = 0.0
+        for i in 0..<4_800 {
+            let start = Double(i) * 6
+            // Earlier audio only has to exist; measuring all of it would take a minute.
+            for s in 0..<6 where i > 4_600 {
+                mic.append(second, at: start + Double(s))
+                call.append(second, at: start + Double(s))
+            }
+            let began = Date()
+            live.add(
+                words("Piece number \(i) of a very long meeting about many things.", at: start),
+                track: i % 2 == 0 ? .mic : .system, start: start, end: start + 5,
+                micLevel: mic, systemLevel: call, clean: { $0 })
+            if i > 4_700 { slowest = max(slowest, Date().timeIntervalSince(began)) }
+        }
+        XCTAssertGreaterThan(live.segments.count, 4_000)
+        print("slowest late piece: \(slowest * 1000) ms")
+        XCTAssertLessThan(slowest, 0.25)
+    }
+
     // MARK: Speakers
 
     func testSpeakersAreNumberedInOrderAndEdgesSnapToSentences() {

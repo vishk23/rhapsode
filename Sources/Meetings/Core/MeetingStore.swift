@@ -157,6 +157,39 @@ final class MeetingStore: @unchecked Sendable {
         }
     }
 
+    // MARK: The recording in progress
+
+    /// Exists while a meeting is being recorded and nobody has asked for that to stop. If it
+    /// is there at launch, the app died in the middle of the meeting.
+    struct RecordingMarker: Codable, Equatable {
+        var id: UUID
+        /// How often this meeting has been picked up again.
+        var resumes = 0
+        /// Whether it should end when the call does.
+        var endsWithCall = false
+    }
+
+    var markerFile: URL { directory.appendingPathComponent(".recording") }
+
+    func markRecording(_ marker: RecordingMarker) {
+        try? JSONEncoder().encode(marker).write(to: markerFile, options: .atomic)
+    }
+
+    /// Doesn't wait for other disk work: it also runs while the app is being told to quit.
+    func clearRecordingMarker() { try? FileManager.default.removeItem(at: markerFile) }
+
+    func recordingMarker() -> RecordingMarker? {
+        (try? Data(contentsOf: markerFile)).flatMap { try? JSONDecoder().decode(RecordingMarker.self, from: $0) }
+    }
+
+    /// When audio last reached this meeting's files.
+    func lastAudio(of id: UUID) -> Date? {
+        audioFiles(of: id).compactMap {
+            let path = folder(for: id).appendingPathComponent($0).path
+            return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        }.max()
+    }
+
     // MARK: Interrupted processing
 
     /// How often processing this meeting has started without finishing. Something in the

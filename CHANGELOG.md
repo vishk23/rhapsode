@@ -26,6 +26,11 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - **Text goes back to the field where you started talking**, even if you have since
   clicked elsewhere. If that field is gone, the text stays on the clipboard and
   Rhapsode says so. Both can be turned off in Settings.
+- **A crash no longer ends a meeting recording.** Rhapsode reopens within seconds, goes on
+  recording into the same meeting and tells you. It also keeps trying to get call audio
+  back for as long as you record, recovers when macOS restarts its audio service, corrects
+  call audio that macOS labels with the wrong speed, and saves to the drive every 10 s.
+- The app is now built with compiler optimization.
 - Escape now cancels hold-to-talk recordings, not just toggle ones.
 - Rhapsode says when the mic delivered nothing, names each word it learns, and plays
   a sound if you press the shortcut while it is still working on the last dictation.

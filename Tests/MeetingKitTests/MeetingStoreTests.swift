@@ -86,6 +86,23 @@ final class MeetingStoreTests: XCTestCase {
         XCTAssertEqual(MeetingStore(baseDirectory: base).unfinishedAttempts(meeting.id), 0)
     }
 
+    func testRecordingMarkerOutlivesTheApp() throws {
+        let meeting = Meeting(title: "Call")
+        let store = MeetingStore(baseDirectory: base)
+        let folder = try store.create(meeting)
+        XCTAssertNil(store.recordingMarker())
+        XCTAssertNil(store.lastAudio(of: meeting.id))
+        store.markRecording(.init(id: meeting.id, resumes: 2, endsWithCall: true))
+        try Data([1]).write(to: folder.appendingPathComponent("mic.caf"))
+
+        let next = MeetingStore(baseDirectory: base)
+        XCTAssertEqual(next.recordingMarker(), .init(id: meeting.id, resumes: 2, endsWithCall: true))
+        XCTAssertEqual(next.loadAll().map(\.id), [meeting.id])
+        XCTAssertLessThan(abs(next.lastAudio(of: meeting.id)!.timeIntervalSinceNow), 5)
+        next.clearRecordingMarker()
+        XCTAssertNil(store.recordingMarker())
+    }
+
     func testSearchAndExport() {
         var meeting = Meeting(title: "Café plan", userNotes: "ask José")
         meeting.segments = [TranscriptSegment(start: 3700, end: 3705, speaker: "S1", text: "Budget is fixed.")]

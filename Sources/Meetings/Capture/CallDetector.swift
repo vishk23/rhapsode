@@ -11,6 +11,7 @@ final class CallDetector: MeetingDetecting {
     private let queue = DispatchQueue(label: "com.vishk23.rhapsode.meeting.detector", qos: .utility)
     // Queue only.
     private var listListener: CoreAudioListener?
+    private var restartListener: CoreAudioListener?
     private var processes: [AudioObjectID: Process] = [:]
     private var debouncer = CaptureCallDebouncer()
     private var settleTimer: DispatchWorkItem?
@@ -24,16 +25,31 @@ final class CallDetector: MeetingDetecting {
     func start() {
         queue.async {
             guard self.listListener == nil else { return }
-            self.listListener = CoreAudioListener(
-                .system, kAudioHardwarePropertyProcessObjectList, queue: self.queue
-            ) { [weak self] in self?.refreshProcesses() }
-            self.refreshProcesses()
+            self.listen()
         }
+    }
+
+    private func listen() {
+        // A restarted audio service forgets who was listening, and hands out new objects.
+        processes = [:]
+        restartListener = CoreAudioListener(
+            .system, kAudioHardwarePropertyServiceRestarted, queue: queue
+        ) { [weak self] in
+            self?.queue.asyncAfter(deadline: .now() + 1) {
+                guard self?.listListener != nil else { return }
+                self?.listen()
+            }
+        }
+        listListener = CoreAudioListener(
+            .system, kAudioHardwarePropertyProcessObjectList, queue: queue
+        ) { [weak self] in self?.refreshProcesses() }
+        refreshProcesses()
     }
 
     func stop() {
         queue.async {
             self.listListener = nil
+            self.restartListener = nil
             self.processes = [:]
             self.settleTimer?.cancel()
             let wasInCall = self.debouncer.current != nil

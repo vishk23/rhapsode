@@ -25,6 +25,40 @@ struct CaptureSilenceJudge {
     }
 }
 
+/// Works out a device's real sample rate from how fast its audio arrives. macOS sometimes
+/// labels a system-audio tap with a rate it isn't running at, typically around a Bluetooth
+/// headset switching to call mode, and the recording would play at the wrong speed.
+struct CaptureRateMeter {
+    private static let standard: [Double] = [
+        8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192_000,
+    ]
+    /// About half a second of audio in ordinary block sizes.
+    private static let needed = 48
+
+    private var last: (frames: Int, time: TimeInterval)?
+    private var rates: [Double] = []
+    private var measured: Double?
+
+    mutating func add(frames: Int, at time: TimeInterval) {
+        if let last, time > last.time { rates.append(Double(last.frames) / (time - last.time)) }
+        last = (frames, time)
+        guard rates.count >= Self.needed else { return }
+        rates.sort()
+        // The middle half has to agree, so gaps and jitter can't pass for a rate.
+        let (low, middle, high) = (rates[rates.count / 4], rates[rates.count / 2], rates[rates.count * 3 / 4])
+        rates.removeAll(keepingCapacity: true)
+        guard high - low < middle * 0.02 else { return }
+        measured = Self.standard.min { abs($0 - middle) < abs($1 - middle) }
+            .flatMap { abs($0 - middle) < middle * 0.02 ? $0 : nil }
+    }
+
+    /// `claimed` unless the audio clearly says otherwise.
+    func rate(claimed: Double) -> Double {
+        guard let measured, abs(measured - claimed) > claimed * 0.05 else { return claimed }
+        return measured
+    }
+}
+
 enum CaptureLevel {
     /// Loudness as 0...1, where ordinary speech lands around the middle.
     static func meter(_ samples: [Float]) -> Float {

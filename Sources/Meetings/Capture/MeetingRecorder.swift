@@ -4,7 +4,7 @@ import os
 
 /// Records the microphone and the Mac's audio into two files on one clock.
 ///
-/// Time zero is the call to `start`. Pauses count as time and are silent in the files; time
+/// Time zero is the call to `start`, or `offset` seconds before it. Pauses count as time and are silent in the files; time
 /// the Mac spends asleep doesn't count, in either track.
 final class MeetingRecorder: MeetingCapturing {
     private struct State {
@@ -46,16 +46,17 @@ final class MeetingRecorder: MeetingCapturing {
 
     private var tracks: [CaptureTrack] { state.withLockUnchecked { $0.tracks } }
 
-    func start(directory: URL, microphoneUID: String?) async throws {
+    func start(directory: URL, microphoneUID: String?, continuingAt offset: TimeInterval?) async throws {
         let isFree = state.withLockUnchecked { state in
             defer { state.isActive = true }
             return !state.isActive
         }
         guard isFree else { throw CaptureError.alreadyRecording }
 
-        let origin = CaptureClock.now
-        let system = makeTrack(.system, SystemAudioSource(), directory, origin)
-        let mic = makeTrack(.mic, MicrophoneSource(preferredUID: microphoneUID), directory, origin)
+        let origin = CaptureClock.now - (offset ?? 0)
+        let continuing = offset != nil
+        let system = makeTrack(.system, SystemAudioSource(), directory, origin, continuing)
+        let mic = makeTrack(.mic, MicrophoneSource(preferredUID: microphoneUID), directory, origin, continuing)
         state.withLockUnchecked { $0.tracks = [mic, system] }
 
         // Call audio starts at once, even while macOS is still asking about the microphone.
@@ -91,11 +92,12 @@ final class MeetingRecorder: MeetingCapturing {
     }
 
     private func makeTrack(
-        _ track: MeetingTrack, _ source: CaptureSource, _ directory: URL, _ origin: TimeInterval
+        _ track: MeetingTrack, _ source: CaptureSource, _ directory: URL, _ origin: TimeInterval,
+        _ continuing: Bool
     ) -> CaptureTrack {
         CaptureTrack(
             track: track, source: source,
-            url: directory.appendingPathComponent("\(track.rawValue).caf"), origin: origin,
+            url: directory.appendingPathComponent("\(track.rawValue).caf"), origin: origin, continuing: continuing,
             events: .init(
                 samples: { [weak self] samples, time in self?.onSamples?(track, samples, time) },
                 level: { [weak self] level in DispatchQueue.main.async { self?.onLevel?(track, level) } },

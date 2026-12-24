@@ -33,6 +33,8 @@ struct CaptureTimeline {
         return (frame, output)
     }
 
+    init(position: Int = 0) { self.position = position }
+
     /// Moves on through silence. Never goes back.
     mutating func advance(to time: TimeInterval) {
         position = max(position, Int((time * Self.sampleRate).rounded()))
@@ -103,11 +105,28 @@ final class CaptureResampler {
 final class CaptureCAFWriter {
     static let headerSize = 68
     private let descriptor: Int32
+    /// Already in the file when it was opened.
+    let frames: Int
+    private let syncQueue = DispatchQueue(label: "com.vishk23.rhapsode.meeting.sync", qos: .utility)
+
+    /// Goes on with a recording that was cut short. Nothing already in it is touched.
+    init(continuing url: URL) throws {
+        descriptor = open(url.path, O_RDWR | O_CLOEXEC)
+        guard descriptor >= 0 else { throw Self.lastError() }
+        var found = [UInt8](repeating: 0, count: Self.headerSize)
+        let size = lseek(descriptor, 0, SEEK_END)
+        guard pread(descriptor, &found, found.count, 0) == found.count, found == Self.header else {
+            close(descriptor)
+            throw POSIXError(.EFTYPE)
+        }
+        frames = (Int(size) - Self.headerSize) / 2
+    }
 
     /// Refuses to replace a file, which could only be another recording.
     init(url: URL) throws {
         descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
         guard descriptor >= 0 else { throw Self.lastError() }
+        frames = 0
         do {
             try write(Self.header, at: 0)
         } catch {
@@ -127,6 +146,13 @@ final class CaptureCAFWriter {
     /// Fills up to `frame` with silence, at no cost in disk space.
     func extend(toFrame frame: Int) throws {
         guard ftruncate(descriptor, off_t(Self.headerSize + frame * 2)) == 0 else { throw Self.lastError() }
+    }
+
+    /// Pushes what has been written through to the drive itself, so a power cut costs seconds
+    /// rather than whatever macOS was still holding. Returns at once: a slow drive must not
+    /// hold up the audio.
+    func sync() {
+        syncQueue.async { _ = fcntl(self.descriptor, F_FULLFSYNC) }
     }
 
     private func write(_ bytes: UnsafeRawBufferPointer, at offset: Int) throws {
@@ -168,7 +194,18 @@ final class CaptureTrackFile {
     /// on once space is freed.
     private(set) var writeError: Error?
 
-    init(url: URL) throws { writer = try CaptureCAFWriter(url: url) }
+    /// With `continuing`, a file that is already there is added to. A track that had not
+    /// started when the recording was cut short gets a new one.
+    init(url: URL, continuing: Bool = false) throws {
+        if continuing, FileManager.default.fileExists(atPath: url.path) {
+            writer = try CaptureCAFWriter(continuing: url)
+            timeline = CaptureTimeline(position: writer.frames)
+        } else {
+            writer = try CaptureCAFWriter(url: url)
+        }
+    }
+
+    func sync() { writer.sync() }
 
     var duration: TimeInterval { Double(timeline.position) / CaptureTimeline.sampleRate }
 

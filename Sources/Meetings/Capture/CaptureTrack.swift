@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import os
 
@@ -16,17 +17,22 @@ final class CaptureTrack {
     private static let stallLimit: TimeInterval = 4
     /// Tries before the user is told. Trying goes on after that.
     private static let failuresBeforeReport = 3
+    /// How often a tap that has gone quiet is replaced, after a few quick tries.
+    private static let quietRetry: TimeInterval = 30
+    private static let syncInterval: TimeInterval = 10
 
     let track: MeetingTrack
     private let source: CaptureSource
     private let events: Events
     private let origin: TimeInterval
     private let url: URL
+    private let continuing: Bool
     private let queue: DispatchQueue
 
     private var file: CaptureTrackFile?
     private var stream: CaptureStream?
     private var systemListeners: [CoreAudioListener] = []
+    private var lastSync: TimeInterval = 0
     private var timer: DispatchSourceTimer?
     private var isPaused = false
     private var pendingCheck: DispatchWorkItem?
@@ -43,11 +49,12 @@ final class CaptureTrack {
     private var judge = CaptureSilenceJudge()
 
     /// `origin` is the meeting's zero on `CaptureClock`.
-    init(track: MeetingTrack, source: CaptureSource, url: URL, origin: TimeInterval, events: Events) {
+    init(track: MeetingTrack, source: CaptureSource, url: URL, origin: TimeInterval, continuing: Bool = false, events: Events) {
         self.track = track
         self.source = source
         self.url = url
         self.origin = origin
+        self.continuing = continuing
         self.events = events
         queue = DispatchQueue(label: "com.vishk23.rhapsode.meeting.\(track.rawValue)", qos: .userInitiated)
     }
@@ -112,18 +119,18 @@ final class CaptureTrack {
     /// Undoes a start in which nothing was recorded.
     func discard() async {
         await stop()
+        guard !continuing else { return }
         try? FileManager.default.removeItem(at: url)
     }
 
     // MARK: Queue
 
     private func begin() throws -> Error? {
-        file = try CaptureTrackFile(url: url)
+        file = try CaptureTrackFile(url: url, continuing: continuing)
         lastSecond = CaptureClock.now
+        lastSync = lastSecond
         lastAudio = lastSecond
-        systemListeners = source.watchedSystemProperties.map {
-            CoreAudioListener(.system, $0, queue: queue) { [weak self] in self?.scheduleCheck() }
-        }
+        listenToSystem()
         let error = openStream()
         // The recorder passes this one on.
         hasReportedFailure = error != nil
@@ -135,6 +142,27 @@ final class CaptureTrack {
         return error
     }
 
+    private func listenToSystem() {
+        systemListeners = source.watchedSystemProperties.map {
+            CoreAudioListener(.system, $0, queue: queue) { [weak self] in self?.scheduleCheck() }
+        }
+        // When macOS's audio service restarts, every device and listener made before that is
+        // dead, though it may still look fine.
+        systemListeners.append(CoreAudioListener(
+            .system, kAudioHardwarePropertyServiceRestarted, queue: queue
+        ) { [weak self] in self?.audioServiceRestarted() })
+    }
+
+    private func audioServiceRestarted() {
+        guard file != nil else { return }
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.file != nil else { return }
+            self.listenToSystem()
+            self.stallRestarts = 0
+            if !self.isPaused { self.reopen("audio service restarted") }
+        }
+    }
+
     private func end(at time: TimeInterval) {
         timer?.cancel()
         timer = nil
@@ -142,6 +170,7 @@ final class CaptureTrack {
         systemListeners = []
         closeStream()
         file?.padSilence(to: time)
+        file?.sync()
         file = nil
     }
 
@@ -158,6 +187,10 @@ final class CaptureTrack {
         // that is still on its way.
         if now - lastAudio > 2 { file.padSilence(to: now - origin - 1) }
         reportDiskErrorIfNeeded()
+        if now - lastSync >= Self.syncInterval {
+            lastSync = now
+            file.sync()
+        }
         guard !isPaused else { return }
         checkForStall(now)
         if track == .system, judge.shouldCheck(afterSilence: elapsed) { checkPermission() }
@@ -181,14 +214,15 @@ final class CaptureTrack {
 
     private func drain() {
         guard let stream, let file else { return }
-        for chunk in stream.ring.read(sampleRate: stream.sampleRate) {
+        let rate = stream.ring.actualRate(claimed: stream.sampleRate)
+        for chunk in stream.ring.read(sampleRate: rate) {
             lastAudio = CaptureClock.now
             failures = 0
             stallRestarts = 0
             hasReportedFailure = false
             if track == .system { judge.heard(chunk.samples) }
             let time = CaptureClock.seconds(chunk.hostTime) - origin
-            guard let placed = file.append(chunk.samples, sampleRate: stream.sampleRate, at: time) else { continue }
+            guard let placed = file.append(chunk.samples, sampleRate: rate, at: time) else { continue }
             setLevel(CaptureLevel.meter(placed.samples))
             events.samples(placed.samples, placed.time)
         }
@@ -197,9 +231,9 @@ final class CaptureTrack {
     private func checkForStall(_ now: TimeInterval) {
         guard stream != nil, now - max(lastAudio, openedAt) > Self.stallLimit else { return }
         if track == .system {
-            // A tap with nothing to hear may simply go quiet, so this isn't reported, and only
-            // a few new taps are tried. Nothing is being recorded that they could interrupt.
-            guard stallRestarts < 3 else { return }
+            // A tap with nothing to hear may simply go quiet, so this isn't reported. Nothing is
+            // being recorded that a new one could interrupt, so trying never stops.
+            guard stallRestarts < 3 || now - openedAt > Self.quietRetry else { return }
             stallRestarts += 1
             reopen("quiet")
         } else {

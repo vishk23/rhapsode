@@ -45,6 +45,10 @@ final class CaptureRingBuffer {
     private let producer: UnsafeMutablePointer<Producer>
     private var blocksRead = 0
     private var framesRead = 0
+    private var rateMeter = CaptureRateMeter()
+
+    /// The rate audio really arrives at, when that isn't what the device claims.
+    func actualRate(claimed: Double) -> Double { rateMeter.rate(claimed: claimed) }
 
     /// The default holds 10 s at 48 kHz, enough to ride out a stalled disk.
     init(frameCapacity: Int = 1 << 19, blockCapacity: Int = 1 << 13) {
@@ -139,6 +143,7 @@ final class CaptureRingBuffer {
         var chunks: [Chunk] = []
         while blocksRead < available {
             let block = blocks[blocksRead % blockCapacity]
+            rateMeter.add(frames: block.frames, at: CaptureClock.seconds(block.hostTime))
             let offset = framesRead % frameCapacity
             let first = min(block.frames, frameCapacity - offset)
             let joins = chunks.last.map { last in

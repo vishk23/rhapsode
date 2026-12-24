@@ -11,10 +11,13 @@ struct MeetingCaptureParts {
     var makeDetector: () -> MeetingDetecting
     /// Whether the other side of a call can be heard; `nil` if unknown. May ask the user.
     var checkSystemAudio: () async -> Bool?
+    /// Reopens the app if it dies while the file at this path exists. Works until released.
+    var makeRelauncher: (URL) -> AnyObject? = { _ in nil }
 
     static let mac = MeetingCaptureParts(
         makeRecorder: { MeetingRecorder() }, makeDetector: { CallDetector() },
-        checkSystemAudio: { await SystemAudioPermission.request() })
+        checkSystemAudio: { await SystemAudioPermission.request() },
+        makeRelauncher: { CrashRelauncher(marker: $0) })
 }
 
 /// Everything the UI needs for meetings. The UI only reads the published state and
@@ -45,6 +48,11 @@ final class MeetingController: ObservableObject {
     private static let autoStopDelay: TimeInterval = 60
     /// Typing saves this long after the first unsaved keystroke.
     private static let typingSaveDelay: TimeInterval = 0.8
+    /// After a crash the app is back within seconds. Later than this the meeting has moved on,
+    /// and the microphone shouldn't come on by itself.
+    private static let resumeLimit: TimeInterval = 120
+    /// Something that keeps crashing the app shouldn't do so forever.
+    private static let maxResumes = 5
     private static let heardSystemAudioKey = "meeting_system_audio_heard"
 
     private let store: MeetingStore
@@ -67,6 +75,10 @@ final class MeetingController: ObservableObject {
     private var recordedBeforePause: TimeInterval = 0
     private var runningSince: TimeInterval?
     private var sleepBlocker: NSObjectProtocol?
+    private var relauncher: AnyObject?
+    private var marker: MeetingStore.RecordingMarker?
+    /// Shown for the first minute after a crash.
+    private var resumedNotice: (text: String, until: TimeInterval)?
 
     /// Meetings are processed one after the other: each job waits for `lastJob`.
     private var lastJob: Task<Void, Never>?
@@ -103,7 +115,17 @@ final class MeetingController: ObservableObject {
             // A recording may already have started while these were read.
             let known = Set(meetings.map(\.id))
             meetings = (meetings + saved.filter { !known.contains($0.id) }).sorted { $0.createdAt > $1.createdAt }
-            for meeting in saved where !known.contains(meeting.id) { recover(meeting) }
+            let interrupted = store.recordingMarker()
+            if recordingState == .idle { store.clearRecordingMarker() }
+            for meeting in saved where !known.contains(meeting.id) {
+                if meeting.id == interrupted?.id, let interrupted {
+                    if await resumeInterrupted(meeting, interrupted) { continue }
+                    if recordingState == .idle, warning == nil {
+                        warning = "Rhapsode closed unexpectedly while recording \"\(meeting.title)\", and has stopped recording it. What it had is saved."
+                    }
+                }
+                recover(meeting)
+            }
         }
 
         let detector = parts.makeDetector()
@@ -136,6 +158,39 @@ final class MeetingController: ObservableObject {
         }
     }
 
+    /// Goes on recording into the same files after a crash. False if that can't or shouldn't be done.
+    private func resumeInterrupted(_ meeting: Meeting, _ previous: MeetingStore.RecordingMarker) async -> Bool {
+        guard recordingState == .idle, meeting.status == .recording, previous.resumes < Self.maxResumes,
+              let lastAudio = store.lastAudio(of: meeting.id) else { return false }
+        let gap = max(0, Date().timeIntervalSince(lastAudio))
+        guard gap < Self.resumeLimit else { return false }
+        let folder = store.folder(for: meeting.id)
+        let recorded = store.audioFiles(of: meeting.id)
+            .compactMap { MeetingAudioArchiver.duration(of: folder.appendingPathComponent($0)) }.max() ?? 0
+
+        prepareToRecord()
+        let recorder = parts.makeRecorder()
+        connect(recorder)
+        do {
+            try await recorder.start(
+                directory: folder, microphoneUID: Self.microphoneUID, continuingAt: recorded + gap)
+        } catch {
+            os_log(.error, log: meetingLog, "resume failed: %{public}@", error.localizedDescription)
+            disconnect(recorder)
+            recordingState = .idle
+            warning = "Rhapsode closed unexpectedly during a meeting and couldn't go on recording. What it had is saved. \(error.localizedDescription)"
+            return false
+        }
+        os_log(.default, log: meetingLog, "resumed after %.1f s", gap)
+        startedFromCall = previous.endsWithCall
+        recordedBeforePause = recorded + gap
+        resumedNotice = (
+            "Rhapsode closed unexpectedly and is recording this meeting again. \(gap < 1.5 ? "About a second is" : "About \(Int(gap.rounded())) seconds are") missing.",
+            ProcessInfo.processInfo.systemUptime + 60)
+        recordingStarted(recorder, id: meeting.id, resumes: previous.resumes + 1)
+        return true
+    }
+
     /// Takes file names and length from what is really on disk. The length includes
     /// pauses, because that is what playback and transcript times are measured in.
     private func adoptAudioFiles(_ id: UUID) {
@@ -155,6 +210,7 @@ final class MeetingController: ObservableObject {
         // A recording still running stays `.recording`; the next launch finishes it from
         // its audio files. A normal quit during processing is not a crash.
         if let processing { store.endAttempt(processing) }
+        endCrashWatch()
         store.flush()
     }
 
@@ -162,15 +218,8 @@ final class MeetingController: ObservableObject {
 
     func startRecording(sourceApp: String? = nil) async {
         guard recordingState == .idle else { return }
-        recordingState = .starting
-        warning = nil
-        trackFailures = [:]
-        systemAudioDoubtful = false
-        liveSegments = []
-        elapsed = 0
-        recordedBeforePause = 0
+        prepareToRecord()
         startedFromCall = sourceApp != nil && sourceApp == currentCall
-        detectedCallApp = nil
 
         let now = Date()
         let app = sourceApp ?? currentCall
@@ -182,7 +231,7 @@ final class MeetingController: ObservableObject {
             let folder = try store.create(meeting)
             connect(recorder)
             checkSystemAudioOnce()
-            try await recorder.start(directory: folder, microphoneUID: Self.microphoneUID)
+            try await recorder.start(directory: folder, microphoneUID: Self.microphoneUID, continuingAt: nil)
         } catch {
             os_log(.error, log: meetingLog, "start failed: %{public}@", error.localizedDescription)
             disconnect(recorder)
@@ -192,11 +241,29 @@ final class MeetingController: ObservableObject {
             return
         }
 
-        self.recorder = recorder
         meetings.insert(meeting, at: 0)
-        activeMeetingID = meeting.id
+        recordingStarted(recorder, id: meeting.id, resumes: 0)
+    }
+
+    private func prepareToRecord() {
+        recordingState = .starting
+        warning = nil
+        resumedNotice = nil
+        trackFailures = [:]
+        systemAudioDoubtful = false
+        liveSegments = []
+        elapsed = 0
+        recordedBeforePause = 0
+        detectedCallApp = nil
+    }
+
+    private func recordingStarted(_ recorder: MeetingCapturing, id: UUID, resumes: Int) {
+        self.recorder = recorder
+        activeMeetingID = id
         recordingState = .recording
         runningSince = ProcessInfo.processInfo.systemUptime
+        marker = .init(id: id, resumes: resumes, endsWithCall: startedFromCall)
+        beginCrashWatch()
         sleepBlocker = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled, .suddenTerminationDisabled, .automaticTerminationDisabled],
             reason: "Recording a meeting")
@@ -209,6 +276,19 @@ final class MeetingController: ObservableObject {
         refreshWarning()
         // The call may have ended while the recorder was starting.
         if startedFromCall, currentCall == nil { scheduleAutoStop() }
+    }
+
+    private func beginCrashWatch() {
+        guard let marker else { return }
+        store.markRecording(marker)
+        relauncher = parts.makeRelauncher(store.markerFile)
+    }
+
+    /// The marker goes first: without it the relauncher does nothing.
+    private func endCrashWatch() {
+        guard marker != nil else { return }
+        store.clearRecordingMarker()
+        relauncher = nil
     }
 
     private func connect(_ recorder: MeetingCapturing) {
@@ -273,6 +353,8 @@ final class MeetingController: ObservableObject {
     func pause() {
         guard recordingState == .recording else { return }
         recorder?.pause()
+        // Nothing to go on recording, and the microphone must not come on during a pause.
+        endCrashWatch()
         tick()
         recordedBeforePause = elapsed
         runningSince = nil
@@ -284,6 +366,7 @@ final class MeetingController: ObservableObject {
     func resume() {
         guard recordingState == .paused else { return }
         recorder?.resume()
+        beginCrashWatch()
         runningSince = ProcessInfo.processInfo.systemUptime
         sounds?.excuseSilence()
         recordingState = .recording
@@ -297,6 +380,8 @@ final class MeetingController: ObservableObject {
               let recorder, let id = activeMeetingID else { return }
         tick()
         recordingState = .stopping
+        endCrashWatch()
+        marker = nil
         autoStop?.cancel()
         autoStop = nil
         clock?.invalidate()
@@ -358,6 +443,9 @@ final class MeetingController: ObservableObject {
         if systemAudioDoubtful, sounds.hasHeard(.system) { systemAudioDoubtful = false }
 
         var problems = [MeetingTrack.mic, .system].compactMap { trackFailures[$0] }
+        if let resumedNotice, ProcessInfo.processInfo.systemUptime < resumedNotice.until {
+            problems.insert(resumedNotice.text, at: 0)
+        }
         if recordingState == .recording, trackFailures[.mic] == nil, sounds.isSilent(.mic) {
             problems.append("Your microphone hasn't picked up anything for a minute. Check that it isn't muted.")
         }

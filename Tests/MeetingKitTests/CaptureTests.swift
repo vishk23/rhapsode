@@ -45,6 +45,40 @@ final class CaptureFileTests: XCTestCase {
         XCTAssertTrue(extended[4..<1000].allSatisfy { $0 == 0 })
     }
 
+    func testContinuesARecordingThatWasCutShort() throws {
+        let url = directory.appendingPathComponent("a.caf")
+        var file: CaptureTrackFile? = try CaptureTrackFile(url: url, continuing: true)
+        _ = file?.append([Float](repeating: 0.5, count: 16_000), sampleRate: 16_000, at: 0)
+        file = nil
+
+        file = try CaptureTrackFile(url: url, continuing: true)
+        XCTAssertEqual(file!.duration, 1)
+        let placed = file!.append([Float](repeating: 0.25, count: 16_000), sampleRate: 16_000, at: 4)
+        file!.sync()
+        XCTAssertEqual(placed!.time, 4)
+        let samples = try readFloats(url)
+        XCTAssertEqual(samples.count, 80_000)
+        XCTAssertEqual(samples[15_999], 0.5, accuracy: 0.001)
+        XCTAssertTrue(samples[16_000..<64_000].allSatisfy { $0 == 0 })
+        XCTAssertEqual(samples[64_000], 0.25, accuracy: 0.001)
+    }
+
+    /// Half a sample can be left at the end by a process killed while writing.
+    func testContinuesAfterAnOddByteAndRefusesOtherFiles() throws {
+        let url = directory.appendingPathComponent("a.caf")
+        try CaptureCAFWriter(url: url).write([0.5, 0.5], atFrame: 0)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data([7]))
+        try handle.close()
+        XCTAssertEqual(try CaptureCAFWriter(continuing: url).frames, 2)
+
+        let other = directory.appendingPathComponent("b.caf")
+        try Data(repeating: 1, count: 200).write(to: other)
+        XCTAssertThrowsError(try CaptureTrackFile(url: other, continuing: true))
+        XCTAssertEqual(try Data(contentsOf: other), Data(repeating: 1, count: 200))
+    }
+
     func testNeverReplacesARecording() throws {
         let url = directory.appendingPathComponent("a.caf")
         try Data("keep".utf8).write(to: url)
@@ -276,5 +310,33 @@ final class CaptureSignalTests: XCTestCase {
         XCTAssertTrue(CaptureCallApps.isIgnored(bundleID: "com.vishk23.rhapsode.dev"))
         XCTAssertTrue(CaptureCallApps.isIgnored(bundleID: "com.granola.app"))
         XCTAssertFalse(CaptureCallApps.isIgnored(bundleID: "us.zoom.xos"))
+    }
+}
+
+
+final class CaptureRateMeterTests: XCTestCase {
+    private func rate(actual: Double, claimed: Double, frames: Int = 512, jitter: Double = 0, gapEvery: Int = 0) -> Double {
+        var meter = CaptureRateMeter()
+        var time = 10.0
+        for i in 0..<200 {
+            meter.add(frames: frames, at: time + (i % 2 == 0 ? jitter : -jitter))
+            time += Double(frames) / actual
+            if gapEvery > 0, i % gapEvery == 0 { time += 0.7 }
+        }
+        return meter.rate(claimed: claimed)
+    }
+
+    func testCorrectsAWrongLabel() {
+        XCTAssertEqual(rate(actual: 24_000, claimed: 48_000), 24_000)
+        XCTAssertEqual(rate(actual: 44_100, claimed: 48_000), 44_100)
+        XCTAssertEqual(rate(actual: 48_000, claimed: 44_100, frames: 480, gapEvery: 20), 48_000)
+    }
+
+    func testLeavesACorrectLabelAlone() {
+        XCTAssertEqual(rate(actual: 48_000, claimed: 48_000), 48_000)
+        XCTAssertEqual(rate(actual: 47_980, claimed: 48_000, gapEvery: 5), 48_000)
+        // Too unsteady to say anything.
+        XCTAssertEqual(rate(actual: 44_100, claimed: 48_000, jitter: 0.004), 48_000)
+        XCTAssertEqual(CaptureRateMeter().rate(claimed: 48_000), 48_000)
     }
 }

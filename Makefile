@@ -50,6 +50,7 @@ SPEECH_MODULE_MAPS = $(foreach module,FastClusterWrapper MachTaskSelfWrapper,\
 # $(1) = architecture, $(2) = output binary
 define compile_app
 swiftc \
+	-O -whole-module-optimization \
 	-parse-as-library \
 	-o "$(2)" \
 	-sdk $(shell xcrun --show-sdk-path) \
