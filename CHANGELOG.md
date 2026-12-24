@@ -37,6 +37,9 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - A stalled realtime server falls back to file upload after 5 seconds.
 - A recording started from the menu stops on the first shortcut press.
 - A stuck recording start no longer risks freezing the app or holding the mic open.
+- When the cloud's rate limit is used up, Rhapsode goes straight on-device without
+  sending doomed requests or showing an error each time. Text is now cleaned
+  on-device in that case; before, it was pasted raw and logged as cleaned.
 - Cancelled recordings no longer leave temporary audio files behind.
 - **Screen context works again.** Groq shut down `qwen/qwen3.6-27b` on September
   14, so every dictation silently lost its screen names and activity summary. The

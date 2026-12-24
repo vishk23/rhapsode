@@ -99,6 +99,19 @@ class TranscriptionService {
             return try await transcribeRemote(fileURL: fileURL)
         }
 
+        // Out of cloud quota: go straight to on-device instead of sending a doomed upload.
+        if await LLMCooldownManager.shared.isInCooldown(transcriptionModel) {
+            do {
+                let text = try await engine.transcribe(fileURL)
+                os_log(.default, log: transcriptionLog, "transcribed in %.2fs via %{public}@ (cloud quota used up)",
+                       CFAbsoluteTimeGetCurrent() - started, engine.name)
+                return text
+            } catch {
+                try Task.checkCancellation()
+                return try await transcribeRemote(fileURL: fileURL)
+            }
+        }
+
         // 16 kHz mono PCM16, so 32,000 bytes per second.
         let audioSeconds = Double(max(0, fileSizeBytes(for: fileURL))) / 32_000
         let outcome = try await TranscriptionRace.run(
@@ -114,7 +127,9 @@ class TranscriptionService {
             outcome.source == .cloud ? "cloud" : engine.name, outcome.cloudFailed ? "yes" : "no"
         )
         if outcome.source == .local {
-            onUsedLocalFallback?(outcome.cloudFailed)
+            // A spent quota is routine and on-device covers it, so it isn't reported as an error.
+            let quotaUsedUp = await LLMCooldownManager.shared.isInCooldown(transcriptionModel)
+            onUsedLocalFallback?(outcome.cloudFailed && !quotaUsedUp)
         }
         return outcome.text
     }
@@ -216,6 +231,12 @@ class TranscriptionService {
 
         do {
             let (data, response) = try await LLMAPITransport.upload(for: request, from: body)
+            if let http = response as? HTTPURLResponse, http.statusCode == 429 {
+                let cooldown = LLMCooldownManager.rateLimitCooldown(from: http)
+                await LLMCooldownManager.shared.setCooldown(
+                    transcriptionModel, retryAfterSeconds: cooldown.seconds, persist: cooldown.isDaily
+                )
+            }
             return try validateTranscriptionResponse(
                 data: data,
                 response: response,

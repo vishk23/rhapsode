@@ -350,11 +350,11 @@ Behavior:
         var primaryModel = modelOverride.isEmpty ? resolvedPrimaryModel() : modelOverride
         let retryModel = resolvedRetryModel(for: primaryModel)
 
-        // Circuit breaker: pick a model that isn't cooling down. If BOTH are cooling, skip cleanup
-        // and return the raw transcript rather than send a doomed request. Reassigning primaryModel
+        // Circuit breaker: pick a model that isn't cooling down. If BOTH are cooling, fail
+        // now so the caller cleans up on-device rather than send a doomed request. Reassigning primaryModel
         // keeps the call site below byte-identical to upstream.
         guard let availableModel = await LLMCooldownManager.shared.effectivePrimary(primaryModel, fallback: retryModel) else {
-            return PostProcessingResult(transcript: transcript.trimmingCharacters(in: .whitespacesAndNewlines), prompt: "")
+            throw PostProcessingError.rateLimited(model: primaryModel, retryAfter: 0)
         }
         primaryModel = availableModel
 

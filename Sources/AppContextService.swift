@@ -208,6 +208,8 @@ Return only those two sections, no markdown, no extra commentary.
             }
 
         for attempt in attempts {
+            // Shares its quota with the backup cleanup model, so don't burn it on doomed calls.
+            if await LLMCooldownManager.shared.isInCooldown(attempt.model) { continue }
             if let inferred = await inferActivityWithLLM(
                 appName: appName,
                 bundleIdentifier: bundleIdentifier,
@@ -291,6 +293,10 @@ Selected text: \(selectedText ?? "None")
                 return nil
             }
             guard httpResponse.statusCode == 200 else {
+                if httpResponse.statusCode == 429 {
+                    let cooldown = LLMCooldownManager.rateLimitCooldown(from: httpResponse)
+                    await LLMCooldownManager.shared.setCooldown(model, retryAfterSeconds: cooldown.seconds, persist: cooldown.isDaily)
+                }
                 os_log(.error, log: contextLog, "context model %{public}@ failed with HTTP %d", model, httpResponse.statusCode)
                 return nil
             }

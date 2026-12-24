@@ -110,14 +110,14 @@ test: $(TEST_RUNNER)
 	swift test
 	@$(TEST_RUNNER)
 
-$(TEST_RUNNER): Sources/AppContextService.swift Sources/LLMAPITransport.swift Sources/ModelConfiguration.swift Tests/AppContextServiceTests.swift
+$(TEST_RUNNER): Sources/AppContextService.swift Sources/LLMAPITransport.swift Sources/LLMCooldownManager.swift Sources/ModelConfiguration.swift Tests/AppContextServiceTests.swift
 	@mkdir -p "$(BUILD_DIR)"
 	swiftc \
 		-parse-as-library \
 		-o "$(TEST_RUNNER)" \
 		-sdk $(shell xcrun --show-sdk-path) \
 		-target $(ARCH)-apple-macosx$(MACOS_MIN) \
-		Sources/AppContextService.swift Sources/LLMAPITransport.swift Sources/ModelConfiguration.swift Tests/AppContextServiceTests.swift
+		Sources/AppContextService.swift Sources/LLMAPITransport.swift Sources/LLMCooldownManager.swift Sources/ModelConfiguration.swift Tests/AppContextServiceTests.swift
 
 icon: $(ICON_ICNS)
 
