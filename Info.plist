@@ -19,11 +19,13 @@
 	<key>CFBundleVersion</key>
 	<string>0.5.3</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>14.0</string>
+	<string>14.2</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAccessibilityUsageDescription</key>
 	<string>Rhapsode needs accessibility access to detect the text cursor position and paste transcribed text.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Rhapsode records call audio during meetings you choose to record, so it can write your notes.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Rhapsode needs microphone access to transcribe your speech.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

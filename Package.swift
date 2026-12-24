@@ -5,6 +5,8 @@ let package = Package(
     name: "VoiceBank",
     platforms: [.macOS(.v14)],
     targets: [
+        .target(name: "MeetingKit", path: "Sources/Meetings/Core"),
+        .testTarget(name: "MeetingKitTests", dependencies: ["MeetingKit"], path: "Tests/MeetingKitTests"),
         .target(name: "VoiceBank", path: "Sources/VoiceBank"),
         .testTarget(
             name: "VoiceBankTests",

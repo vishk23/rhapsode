@@ -22,7 +22,7 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 
 ### Changed
 
-- Rhapsode now needs macOS 14 or later.
+- Rhapsode now needs macOS 14.2 or later (call audio capture).
 - Screen context can no longer hold up a paste by more than 0.8 seconds, and a stalled
   cleanup request gives up sooner on short dictations.
 - Saving a dictation no longer re-reads every stored screenshot before pasting.

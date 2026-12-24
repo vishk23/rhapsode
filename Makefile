@@ -21,7 +21,7 @@ SOURCES = $(shell find Sources -name '*.swift' -type f | LC_ALL=C sort)
 TEST_RUNNER = $(BUILD_DIR)/RhapsodeTests
 RESOURCES = $(CONTENTS)/Resources
 ARCH ?= $(shell uname -m)
-MACOS_MIN = 14.0
+MACOS_MIN = 14.2
 
 ifeq ($(ARCH),universal)
 ARCHS = arm64 x86_64
