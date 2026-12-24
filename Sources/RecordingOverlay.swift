@@ -15,9 +15,23 @@ final class RecordingOverlayState: ObservableObject {
     @Published var dictationModeIcon: String? = nil
     @Published var partialTranscript: String = ""
     @Published var updateVersion: String = ""
+    /// How to end a locked (hands-free) recording, e.g. "Fn to stop".
+    @Published var stopHint: String = ""
+    @Published var noticeIcon = "cpu"
     @Published var errorMessage: String?
     @Published var toastIsNotice = false
     @Published var toastID: UUID?
+
+    /// A hands-free recording, which needs visible ways to stop or cancel.
+    var showsLockedControls: Bool {
+        recordingTriggerMode == .toggle && (phase == .initializing || phase == .recording)
+    }
+
+    /// Width of `LockedStopHint`: the panel is sized before SwiftUI lays out.
+    var stopHintWidth: CGFloat {
+        let font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        return ceil((stopHint as NSString).size(withAttributes: [.font: font]).width) + 14
+    }
 
     /// Number of history slots rendered by `WaveformView` (matches barCount).
     static let historyLength = 13
@@ -95,6 +109,7 @@ final class RecordingOverlayManager {
     private var lockedOverlayWidth: CGFloat?
 
     var onStopButtonPressed: (() -> Void)?
+    var onCancelButtonPressed: (() -> Void)?
     var onUpdateOverlayPressed: (() -> Void)?
 
     /// The screen the overlay should drop down on. The user picks one of
@@ -141,8 +156,13 @@ final class RecordingOverlayManager {
     }
 
     private var overlayAcceptsMouseEvents: Bool {
-        (overlayState.phase == .recording && overlayState.recordingTriggerMode == .toggle)
-            || overlayState.phase == .updateAvailable
+        overlayState.showsLockedControls || overlayState.phase == .updateAvailable
+    }
+
+    func setStopHint(_ hint: String) {
+        DispatchQueue.main.async {
+            self.overlayState.stopHint = hint
+        }
     }
 
     func showInitializing(mode: RecordingTriggerMode = .hold, isCommandMode: Bool = false, dictationModeName: String? = nil, dictationModeIcon: String? = nil) {
@@ -239,7 +259,10 @@ final class RecordingOverlayManager {
 
     /// Neutral informational toast (no error styling) — e.g. "Transcribed
     /// on-device" when the local fallback salvaged a dictation.
-    func showNotice(_ message: String) {
+    func showNotice(_ message: String, icon: String = "cpu") {
+        DispatchQueue.main.async {
+            self.overlayState.noticeIcon = icon
+        }
         showToast(message, isNotice: true, holdSeconds: 3.5)
     }
 
@@ -341,12 +364,15 @@ final class RecordingOverlayManager {
             // Winged layout: notch x-range stays solid black so the cutout masks it.
             let rootView = WingedRecordingView(
                 state: overlayState,
-                leftWingWidth: Self.leftWingWidth,
+                leftWingWidth: leftWingWidth,
                 notchWidth: notchWidth,
-                rightWingWidth: Self.rightWingWidth,
+                rightWingWidth: rightWingWidth,
                 height: frame.height,
                 onStopButtonPressed: { [weak self] in
                     self?.onStopButtonPressed?()
+                },
+                onCancelButtonPressed: { [weak self] in
+                    self?.onCancelButtonPressed?()
                 }
             )
             return makeNotchContent(
@@ -366,6 +392,9 @@ final class RecordingOverlayManager {
                     state: overlayState,
                     onStopButtonPressed: { [weak self] in
                         self?.onStopButtonPressed?()
+                    },
+                    onCancelButtonPressed: { [weak self] in
+                        self?.onCancelButtonPressed?()
                     },
                     onUpdateOverlayPressed: { [weak self] in
                         self?.onUpdateOverlayPressed?()
@@ -407,10 +436,15 @@ final class RecordingOverlayManager {
     }
 
     /// Wing width — tight to the compact waveform / stop button so the
-    /// panel stays clear of right-side menu-bar items.
+    /// panel stays clear of right-side menu-bar items. A locked recording
+    /// widens them for Cancel and the stop hint.
     static let wingWidth: CGFloat = 36
-    static let leftWingWidth: CGFloat = wingWidth
-    static let rightWingWidth: CGFloat = wingWidth
+    private var leftWingWidth: CGFloat {
+        overlayState.showsLockedControls ? 58 : Self.wingWidth
+    }
+    private var rightWingWidth: CGFloat {
+        overlayState.showsLockedControls ? overlayState.stopHintWidth + 40 : Self.wingWidth
+    }
 
     private var overlayFrame: NSRect {
         guard let screen = targetScreen else { return .zero }
@@ -421,8 +455,8 @@ final class RecordingOverlayManager {
             let nWidth = notchWidth
             let nLeftX = screen.auxiliaryTopLeftArea?.maxX
                 ?? (screen.frame.midX - nWidth / 2)
-            let leftWing = Self.leftWingWidth
-            let rightWing = Self.rightWingWidth
+            let leftWing = leftWingWidth
+            let rightWing = rightWingWidth
             let panelHeight = notchOverlap
             let panelWidth = leftWing + nWidth + rightWing
             let panelX = nLeftX - leftWing
@@ -479,16 +513,17 @@ final class RecordingOverlayManager {
 
         let liveTranscriptWidth: CGFloat = 380
         let commandModeWidth: CGFloat = 180
-        let toggleWidth: CGFloat = 150
+        // Cancel, chip, waveform, hint and stop.
+        let toggleWidth: CGFloat = 196 + overlayState.stopHintWidth
         let defaultWidth: CGFloat = 92
         let baseWidth: CGFloat
 
         if overlayState.phase == .recording && !overlayState.partialTranscript.isEmpty {
             baseWidth = liveTranscriptWidth
+        } else if overlayState.showsLockedControls {
+            baseWidth = toggleWidth
         } else if overlayState.isCommandMode {
             baseWidth = commandModeWidth
-        } else if overlayState.phase == .recording && overlayState.recordingTriggerMode == .toggle {
-            baseWidth = toggleWidth
         } else {
             baseWidth = defaultWidth
         }
@@ -533,13 +568,10 @@ struct WingedRecordingView: View {
     let rightWingWidth: CGFloat
     let height: CGFloat
     let onStopButtonPressed: () -> Void
+    let onCancelButtonPressed: () -> Void
 
     private var showsLiveRecordingContent: Bool {
         state.phase == .recording
-    }
-
-    private var showsStopButton: Bool {
-        showsLiveRecordingContent && state.recordingTriggerMode == .toggle
     }
 
     var body: some View {
@@ -551,8 +583,11 @@ struct WingedRecordingView: View {
     private var wingsHStack: some View {
         HStack(spacing: 0) {
             // Left wing — empty during feedback so the right-wing X reads as the sole signal.
-            HStack {
+            HStack(spacing: 6) {
                 Spacer(minLength: 0)
+                if state.showsLockedControls {
+                    CancelRecordingButton(action: onCancelButtonPressed)
+                }
                 Group {
                     if state.phase == .feedback {
                         Color.clear
@@ -624,15 +659,11 @@ struct WingedRecordingView: View {
                             .frame(width: 14, height: 14)
                             .background(Circle().fill(Color.red.opacity(0.92)))
                             .transition(.opacity)
-                    } else if showsStopButton {
-                        Button(action: onStopButtonPressed) {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 7, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 14, height: 14)
-                                .background(Circle().fill(Color.red.opacity(0.92)))
+                    } else if state.showsLockedControls {
+                        HStack(spacing: 6) {
+                            LockedStopHint(text: state.stopHint)
+                            StopRecordingButton(action: onStopButtonPressed)
                         }
-                        .buttonStyle(.plain)
                         .transition(.opacity)
                     }
                 }
@@ -1062,27 +1093,23 @@ struct ModeChipCompactView: View {
 struct RecordingOverlayView: View {
     @ObservedObject var state: RecordingOverlayState
     let onStopButtonPressed: () -> Void
+    let onCancelButtonPressed: () -> Void
     let onUpdateOverlayPressed: () -> Void
 
     // Left-slot width: wide enough for the full mode chip (icon + label).
     // When no chip is present, the slot still balances the right stop-button
     // slot so the waveform stays visually centered.
     private let sideSlotWidth: CGFloat = 54
-    private let stopButtonSize: CGFloat = 14
 
     private var showsLiveRecordingContent: Bool {
         state.phase == .recording
-    }
-
-    private var showsStopButton: Bool {
-        showsLiveRecordingContent && state.recordingTriggerMode == .toggle
     }
 
     var body: some View {
         Group {
             if state.phase == .feedback, let message = state.errorMessage {
                 if state.toastIsNotice {
-                    NoticeOverlayView(message: message)
+                    NoticeOverlayView(message: message, icon: state.noticeIcon)
                 } else {
                     ErrorOverlayView(message: message)
                 }
@@ -1095,6 +1122,11 @@ struct RecordingOverlayView: View {
                 // The symmetric Spacers keep the center content visually centered
                 // regardless of whether the mode chip or stop button are shown.
                 HStack(spacing: 0) {
+                    if state.showsLockedControls {
+                        CancelRecordingButton(action: onCancelButtonPressed)
+                            .padding(.trailing, 6)
+                    }
+
                     // Left slot — mode chip (+ command-mode pencil above it when both active).
                     Group {
                         if (state.phase == .initializing || state.phase == .recording),
@@ -1116,7 +1148,7 @@ struct RecordingOverlayView: View {
                                 .transition(.opacity)
                         }
                     }
-                    .frame(width: sideSlotWidth, alignment: .center)
+                    .frame(width: state.showsLockedControls ? 30 : sideSlotWidth, alignment: .center)
                     .frame(maxHeight: .infinity, alignment: .center)
 
                     Spacer(minLength: 0)
@@ -1159,21 +1191,20 @@ struct RecordingOverlayView: View {
 
                     Spacer(minLength: 0)
 
-                    // Right slot — stop button (toggle mode) or empty balancing space.
+                    // Right slot — stop hint and button when locked, else balancing space.
                     Group {
-                        if showsStopButton {
-                            Button(action: onStopButtonPressed) {
-                                Image(systemName: "stop.fill")
-                                    .font(.system(size: 7, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: stopButtonSize, height: stopButtonSize)
-                                    .background(Circle().fill(Color.red.opacity(0.92)))
+                        if state.showsLockedControls {
+                            HStack(spacing: 6) {
+                                LockedStopHint(text: state.stopHint)
+                                StopRecordingButton(action: onStopButtonPressed)
                             }
-                            .buttonStyle(.plain)
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
                     }
-                    .frame(width: sideSlotWidth, alignment: .trailing)
+                    .frame(
+                        width: state.showsLockedControls ? state.stopHintWidth + 20 : sideSlotWidth,
+                        alignment: .trailing
+                    )
                     .frame(maxHeight: .infinity, alignment: .center)
                 }
             }
@@ -1183,6 +1214,61 @@ struct RecordingOverlayView: View {
         .animation(.spring(response: 0.28, dampingFraction: 1.0), value: state.phase)
         .animation(.spring(response: 0.28, dampingFraction: 1.0), value: state.recordingTriggerMode)
         .animation(.spring(response: 0.28, dampingFraction: 1.0), value: state.isCommandMode)
+    }
+}
+
+// MARK: - Locked Recording Controls
+
+struct CancelRecordingButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 7, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 14, height: 14)
+                .background(Circle().fill(Color.white.opacity(0.22)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Cancel (Esc)")
+        .accessibilityLabel("Cancel recording")
+    }
+}
+
+struct StopRecordingButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "stop.fill")
+                .font(.system(size: 7, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 14, height: 14)
+                .background(Circle().fill(Color.red.opacity(0.92)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Stop and transcribe")
+        .accessibilityLabel("Stop recording")
+    }
+}
+
+/// Lock plus the key that ends a hands-free recording.
+struct LockedStopHint: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 8, weight: .semibold))
+            Text(text)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .foregroundStyle(.white.opacity(0.85))
     }
 }
 
@@ -1231,10 +1317,11 @@ struct ErrorOverlayView: View {
 
 struct NoticeOverlayView: View {
     let message: String
+    let icon: String
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "cpu")
+            Image(systemName: icon)
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(Color.cyan.opacity(0.9))
             Text(message)

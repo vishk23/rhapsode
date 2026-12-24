@@ -38,6 +38,8 @@ final class SetupTestHotkeyHarness: ObservableObject {
 
     private func handle(action: DictationShortcutAction, startDelay: TimeInterval) {
         switch action {
+        case .awaitSecondTap, .discard:
+            break // Double tap is not part of setup.
         case .start(let mode):
             scheduleStart(mode: mode, delay: startDelay)
         case .stop:

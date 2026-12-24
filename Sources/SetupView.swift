@@ -1315,7 +1315,7 @@ struct SetupView: View {
                     }
                 }
 
-            case .switchedToToggle:
+            case .switchedToToggle, .awaitSecondTap, .discard:
                 break
             }
         }

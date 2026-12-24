@@ -21,6 +21,8 @@ final class GlobalShortcutBackend {
     private var eventTap: CFMachPort?
     private var eventTapRunLoopSource: CFRunLoopSource?
     private var fnKeyIsDown = false
+    /// Hardware time of the last key event, nil after a reset.
+    private(set) var lastEventTimestamp: TimeInterval?
 
     var onInputEvent: ((ShortcutInputEvent) -> ShortcutConsumeDecision)?
     var onEscapeKeyPressed: (() -> Bool)?
@@ -96,6 +98,7 @@ final class GlobalShortcutBackend {
 
     private func notifyBackendReset() {
         fnKeyIsDown = false
+        lastEventTimestamp = nil
         _ = onInputEvent?(.backendReset)
     }
 
@@ -114,6 +117,7 @@ final class GlobalShortcutBackend {
                 return Unmanaged.passUnretained(event)
             }
 
+            lastEventTimestamp = nsEvent.timestamp
             let shouldConsume: Bool
             switch type {
             case .flagsChanged:
