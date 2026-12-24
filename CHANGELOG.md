@@ -12,6 +12,11 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 
 ### Added
 
+- **Meeting notes.** Rhapsode notices calls and offers to record them, keeping your
+  microphone and the call audio on separate tracks. You get a live transcript while you
+  type, then a final transcript with speaker labels and written notes. Audio is
+  transcribed on this Mac; only the transcript and what you typed go to your AI provider
+  to write the notes. Requires the Parakeet model.
 - **Parakeet Ultra transcribes on-device, first.** When its model is installed, it stays
   loaded and handles dictation without the network. The cloud steps in for languages
   it doesn't know, or if it fails or hears nothing. Without it, the cloud goes first

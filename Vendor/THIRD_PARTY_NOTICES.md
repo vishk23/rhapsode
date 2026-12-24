@@ -26,3 +26,11 @@ is adapted from Muesli.
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
+
+## Speaker recognition models
+
+Meeting speaker labels use models downloaded on first use from
+https://huggingface.co/FluidInference/speaker-diarization-coreml, licensed under
+CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/). Credit to pyannote
+(segmentation), WeSpeaker (speaker embeddings), BUT Speech@FIT (VBx clustering) and
+Fluid Inference (Core ML conversion).
