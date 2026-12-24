@@ -4,6 +4,7 @@ import Charts
 // MARK: - Dashboard tab enum
 
 enum DashboardTab: String, CaseIterable, Identifiable {
+    case meetings    = "Meetings"
     case stats       = "Stats"
     case history     = "History"
     case modes       = "Modes"
@@ -16,6 +17,7 @@ enum DashboardTab: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .meetings:    return "text.quote"
         case .stats:       return "chart.bar.fill"
         case .history:     return "clock.arrow.circlepath"
         case .modes:       return "wand.and.stars"
@@ -31,7 +33,11 @@ enum DashboardTab: String, CaseIterable, Identifiable {
 
 struct DashboardView: View {
     @EnvironmentObject var appState: AppState
-    @State private var selectedTab: DashboardTab = .stats
+    @State private var selectedTab: DashboardTab
+
+    init(initialTab: DashboardTab) {
+        _selectedTab = State(initialValue: initialTab)
+    }
 
     private var metrics: DashboardMetrics {
         DashboardMetrics.compute(
@@ -43,19 +49,6 @@ struct DashboardView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // ── Persistent header ──
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Your Voice")
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                Text("Dictation activity and voice bank stats")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.top, 24)
-            .padding(.bottom, 16)
-
             // ── Tab switcher ──
             Picker("Tab", selection: $selectedTab) {
                 ForEach(DashboardTab.allCases) { tab in
@@ -63,14 +56,18 @@ struct DashboardView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 760)
             .padding(.horizontal, 24)
-            .padding(.bottom, 16)
+            .padding(.vertical, 12)
 
             Divider()
 
             // ── Tab content ──
             Group {
                 switch selectedTab {
+                case .meetings:
+                    MeetingsView(model: .shared)
                 case .stats:
                     DashboardStatsTab(metrics: metrics)
                 case .history:
@@ -89,8 +86,9 @@ struct DashboardView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 720, height: 620)
+        .frame(minWidth: 680, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
         .background(Color(NSColor.windowBackgroundColor))
+        .onReceive(NotificationCenter.default.publisher(for: .showMeetings)) { _ in selectedTab = .meetings }
     }
 }
 
@@ -102,6 +100,13 @@ private struct DashboardStatsTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Your Voice")
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                    Text("Dictation activity and voice bank stats")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
                 statCardsSection
                 insightRowSection
                 activityChartSection

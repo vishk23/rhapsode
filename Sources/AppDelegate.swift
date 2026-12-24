@@ -5,6 +5,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var setupWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var dashboardWindow: NSWindow?
+    private var hasStartedMeetings = false
+    private var quitDeadline: Date?
+    private var isLogoutWaiting = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NetworkMonitor.shared.start()
@@ -29,12 +32,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             name: .showDashboard,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleShowMeetings),
+            name: .showMeetings,
+            object: nil
+        )
 
         if !appState.hasCompletedSetup {
             showSetupWindow()
         } else {
             appState.startHotkeyMonitoring()
             appState.startAccessibilityPolling()
+            startMeetings()
             Task { @MainActor in
                 UpdateManager.shared.startPeriodicChecks()
             }
@@ -44,6 +54,57 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+    }
+
+    /// Safe to call again: setup can be re-run while the app is open.
+    private func startMeetings() {
+        guard !hasStartedMeetings else { return }
+        hasStartedMeetings = true
+        MainActor.assumeIsolated {
+            MeetingController.shared.activate()
+            MeetingPanels.shared.start {
+                MeetingUIModel.shared.openID = MeetingUIModel.shared.activeMeetingID
+                NotificationCenter.default.post(name: .showMeetings, object: nil)
+            }
+        }
+    }
+
+    /// Finishes a recording before quitting, but never holds up a quit for long:
+    /// the audio is on disk as it arrives, so an unfinished meeting is recovered at next launch.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            let controller = MeetingController.shared
+            guard controller.recordingState != .idle, quitDeadline.map({ $0 > Date() }) ?? true else {
+                return .terminateNow
+            }
+            // Logging out or shutting down has to wait on our answer, or it is called off.
+            // Any other quit is cancelled and asked for again: the updater quits from inside
+            // main-queue work, where waiting for an answer would block the stop itself.
+            let isLogout = NSAppleEventManager.shared().currentAppleEvent?
+                .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
+            if isLogout { isLogoutWaiting = true }
+            let answer: NSApplication.TerminateReply = isLogout ? .terminateLater : .terminateCancel
+            guard quitDeadline == nil else { return answer }
+
+            let deadline = Date().addingTimeInterval(10)
+            quitDeadline = deadline
+            if controller.recordingState != .stopping {
+                Task { await controller.stopRecording() }
+            }
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard controller.recordingState == .idle || Date() >= deadline else { return }
+                    timer.invalidate()
+                    if self?.isLogoutWaiting == true {
+                        NSApp.reply(toApplicationShouldTerminate: true)
+                    } else {
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            return answer
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -98,7 +159,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         showDashboardWindow()
     }
 
-    private func showDashboardWindow() {
+    @objc private func handleShowMeetings() {
+        showDashboardWindow(tab: .meetings)
+    }
+
+    /// `tab` is for a new window; an open one switches by itself on `.showMeetings`.
+    private func showDashboardWindow(tab: DashboardTab = .stats) {
         NSApp.setActivationPolicy(.regular)
 
         if let dashboardWindow, dashboardWindow.isVisible {
@@ -108,20 +174,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if dashboardWindow == nil {
-            presentDashboardWindow()
+            presentDashboardWindow(tab: tab)
         } else {
             dashboardWindow?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
     }
 
-    private func presentDashboardWindow() {
-        let dashboardView = DashboardView()
+    private func presentDashboardWindow(tab: DashboardTab) {
+        let dashboardView = DashboardView(initialTab: tab)
             .environmentObject(appState)
         let hostingView = NSHostingView(rootView: dashboardView)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -130,6 +196,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.contentView = hostingView
         window.isReleasedWhenClosed = false
         window.center()
+        // Remembers the size and place you left it at.
+        window.setFrameAutosaveName("Dashboard")
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
@@ -231,6 +299,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         appState.startHotkeyMonitoring()
         appState.startAccessibilityPolling()
+        startMeetings()
         Task { @MainActor in
             UpdateManager.shared.startPeriodicChecks()
         }
