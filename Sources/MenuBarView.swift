@@ -126,6 +126,10 @@ struct MenuBarView: View {
             }
             .disabled(appState.isTranscribing)
 
+            Divider()
+
+            MeetingMenuItems(model: .shared, meters: MeetingUIModel.shared.meters)
+
             if let hotkeyError = appState.hotkeyMonitoringErrorMessage {
                 Divider()
                 Text(hotkeyError)
@@ -442,5 +446,31 @@ struct MenuBarView: View {
             .keyboardShortcut("q")
         }
         .padding(4)
+    }
+}
+
+private struct MeetingMenuItems: View {
+    @ObservedObject var model: MeetingUIModel
+    @ObservedObject var meters: MeetingMeters
+
+    var body: some View {
+        switch model.recordingState {
+        case .idle:
+            Button("Start Meeting Notes") {
+                model.start()
+                NotificationCenter.default.post(name: .showMeetings, object: nil)
+            }
+        case .starting:
+            Text("Starting Meeting Notes")
+        case .recording:
+            Button("Stop Meeting Notes  (\(meters.clock))") { model.stop() }
+        case .paused:
+            Button("Stop Meeting Notes  (\(meters.clock), Paused)") { model.stop() }
+        case .stopping:
+            Text("Saving Meeting")
+        }
+        Button("Meetings") {
+            NotificationCenter.default.post(name: .showMeetings, object: nil)
+        }
     }
 }
