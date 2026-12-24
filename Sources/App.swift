@@ -21,10 +21,12 @@ struct FreeFlowApp: App {
 struct MenuBarLabel: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var notificationManager = VocabularyNotificationManager.shared
+    @ObservedObject private var meetings = MeetingUIModel.shared
 
     private var iconName: String {
         if appState.isRecording { return "record.circle" }
         if appState.isTranscribing { return "ellipsis.circle" }
+        if meetings.isRecording { return "record.circle.fill" }
         return "waveform"
     }
 
@@ -33,7 +35,7 @@ struct MenuBarLabel: View {
             if notificationManager.showCheckmark {
                 Image(systemName: "checkmark")
             }
-            if AppBuild.isDevBundle && !appState.isRecording && !appState.isTranscribing {
+            if AppBuild.isDevBundle && !appState.isRecording && !appState.isTranscribing && !meetings.isRecording {
                 Image(nsImage: StampedMenuBarIcon.templateImage)
                     .renderingMode(.template)
             } else {
