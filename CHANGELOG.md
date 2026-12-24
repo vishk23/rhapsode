@@ -40,6 +40,8 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 
 ### Fixed
 
+- **Settings → Run Log no longer freezes the app.** It drew every saved run at once;
+  now it draws only the ones on screen.
 - **Dictations that used to vanish are kept.** Losing the mic part-way transcribes what
   was captured, a dictation cancelled while processing stays in history for Retry, and
   cleanup can no longer blank out real speech.

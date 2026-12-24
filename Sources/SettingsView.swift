@@ -2259,7 +2259,8 @@ struct RunLogView: View {
                 .frame(maxWidth: .infinity)
             } else {
                 ScrollView {
-                    VStack(spacing: 12) {
+                    // Lazy: laying out all 500 runs at once froze the app for seconds.
+                    LazyVStack(spacing: 12) {
                         ForEach(appState.pipelineHistory) { item in
                             RunLogEntryView(item: item)
                         }
