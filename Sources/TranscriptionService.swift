@@ -96,7 +96,8 @@ class TranscriptionService {
     // whisper-cli, which covers every remote failure and a merely slow provider.
     func transcribe(fileURL: URL) async throws -> String {
         let started = CFAbsoluteTimeGetCurrent()
-        if LocalParakeetTranscriber.isAvailable, LocalParakeetTranscriber.supports(language: language) {
+        let canUseParakeet = LocalParakeetTranscriber.isAvailable && LocalParakeetTranscriber.supports(language: language)
+        if canUseParakeet, LocalParakeetTranscriber.isReady {
             do {
                 let text = try await LocalParakeetTranscriber.transcribe(fileURL: fileURL)
                 if !text.isEmpty {
@@ -112,7 +113,9 @@ class TranscriptionService {
             }
         }
 
-        guard LocalWhisperTranscriber.isAvailable else {
+        // While Parakeet is still loading, whisper-cli is the quicker of the two.
+        let useWhisper = LocalWhisperTranscriber.isAvailable
+        guard useWhisper || canUseParakeet else {
             return try await transcribeRemote(fileURL: fileURL)
         }
 
@@ -125,7 +128,8 @@ class TranscriptionService {
             localDelay: await LLMCooldownManager.shared.isInCooldown(transcriptionModel) ? 0 : 1,
             cloud: { try await self.transcribeRemote(fileURL: fileURL) },
             local: { [language, vocabularyTerms] in
-                try await LocalWhisperTranscriber.transcribe(
+                guard useWhisper else { return try await LocalParakeetTranscriber.transcribe(fileURL: fileURL) }
+                return try await LocalWhisperTranscriber.transcribe(
                     fileURL: fileURL, language: language, vocabularyTerms: vocabularyTerms
                 )
             }
@@ -134,7 +138,7 @@ class TranscriptionService {
             .default, log: transcriptionLog,
             "transcribed %.1fs of audio in %.2fs via %{public}@ (cloud failed: %{public}@)",
             audioSeconds, CFAbsoluteTimeGetCurrent() - started,
-            outcome.source == .cloud ? "cloud" : "whisper-cli", outcome.cloudFailed ? "yes" : "no"
+            outcome.source == .cloud ? "cloud" : (useWhisper ? "whisper-cli" : "parakeet"), outcome.cloudFailed ? "yes" : "no"
         )
         if outcome.source == .local {
             // A spent quota is routine and on-device covers it, so it isn't reported as an error.

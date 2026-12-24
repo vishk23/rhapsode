@@ -21,6 +21,11 @@ enum LocalParakeetTranscriber {
     }
 
     private static let engine = ParakeetEngine(modelDirectory: modelDirectory)
+    private static let ready = OSAllocatedUnfairLock(initialState: false)
+
+    /// Loaded, so a transcription starts at once. The first launch after an update
+    /// takes about 20 s to get here, because macOS recompiles the model for the new app.
+    static var isReady: Bool { ready.withLock { $0 } }
 
     private static let requiredFiles: [String] =
         ["Preprocessor", "Encoder", "Decoder", "JointDecisionv3"].flatMap { model in
@@ -55,7 +60,12 @@ enum LocalParakeetTranscriber {
         guard isAvailable else { return }
         Task.detached(priority: .utility) {
             do {
+                let start = CFAbsoluteTimeGetCurrent()
                 try await engine.load()
+                let wasReady = ready.withLock { value in defer { value = true }; return value }
+                if !wasReady {
+                    os_log(.default, log: parakeetLog, "model ready in %.1fs", CFAbsoluteTimeGetCurrent() - start)
+                }
             } catch {
                 os_log(.error, log: parakeetLog, "preload failed: %{public}@", error.localizedDescription)
             }
