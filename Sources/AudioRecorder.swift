@@ -102,7 +102,13 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     private static let hpFilterAlpha: Float = 0.9964 // 1 - 2π·90/16000
 
     var onRecordingReady: (() -> Void)?
-    var onRecordingFailure: ((Error) -> Void)?
+    /// The flag says whether the audio captured before the failure was kept; if so,
+    /// ``stopRecording`` returns it.
+    var onRecordingFailure: ((Error, _ salvaged: Bool) -> Void)?
+    /// Session-queue only. Audio kept from a recording that failed part-way.
+    private var salvagedURL: URL?
+    /// Half a second at the recorder's 16 kHz output rate.
+    private static let minSalvageFrames = 8_000
     /// Fires on the main queue the moment the capture session delivers its FIRST buffer —
     /// i.e. when the microphone is genuinely live. Distinct from ``onRecordingReady`` (first
     /// *non-silent* buffer): use this for an honest "talk now" cue so the user is never
@@ -259,25 +265,26 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
 
     private func reportRecordingFailure(_ error: Error, completion: ((URL?) -> Void)? = nil) {
         sessionQueue.async {
-            guard !self.failureReported else { return }
+            // Not recording means a stop got here first and its file is being used.
+            guard !self.failureReported, self._recording.withLock({ $0 }) else { return }
             self.failureReported = true
             self.cancelWatchdog()
             self._recording.withLock { $0 = false }
 
             let completion = completion
-            let discardURL = self.finishAudioFileLocked(discard: true)
+            // Losing the mic mid-sentence must not lose what was already said.
+            let capturedEnough = self.sampleBufferQueue.sync { self.recordedFrameCount } >= Self.minSalvageFrames
+            self.salvagedURL = self.finishAudioFileLocked(discard: !capturedEnough, salvage: true)
             self.teardownSessionLocked()
             self.liveLevelNormalizerLock.withLock { $0.reset() }
             self.hpFilterPrev = 0
             self.hpFilterPrevOut = 0
-            if let discardURL {
-                try? FileManager.default.removeItem(at: discardURL)
-            }
+            let salvaged = self.salvagedURL != nil
 
             DispatchQueue.main.async {
                 self.isRecording = false
                 self.audioLevel = 0.0
-                self.onRecordingFailure?(error)
+                self.onRecordingFailure?(error, salvaged)
                 completion?(nil)
             }
         }
@@ -314,7 +321,8 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         watchdogTimer = nil
     }
 
-    private func finishAudioFileLocked(discard: Bool) -> URL? {
+    /// Pass `salvage` to keep audio written before a mid-recording write error.
+    private func finishAudioFileLocked(discard: Bool, salvage: Bool = false) -> URL? {
         var finalizedURL: URL?
         var shouldKeepFile = false
 
@@ -322,7 +330,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         sampleBufferQueue.sync {
             finalizedURL = self.tempFileURL
             shouldKeepFile = !discard && self.recordedFrameCount > 0 && self.fileWriteErrorLock.withLock { _ in
-                self.fileWriteError == nil
+                salvage || self.fileWriteError == nil
             }
             self.activeAudioFile = nil
             self.activeAudioFormat = nil
@@ -334,6 +342,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
                 self.fileWriteError = nil
             }
             if !shouldKeepFile {
+                if let finalizedURL { try? FileManager.default.removeItem(at: finalizedURL) }
                 self.tempFileURL = nil
             }
         }
@@ -676,6 +685,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
 
         do {
             try sessionQueue.sync {
+                self.salvagedURL = nil
                 try self.makeSession(deviceUID: deviceUID, outputURL: outputURL)
                 self._recording.withLock { $0 = true }
                 self.startBufferWatchdog()
@@ -706,7 +716,8 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         sessionQueue.async {
             self.cancelWatchdog()
             self.teardownSessionLocked()
-            let outputURL = self.finishAudioFileLocked(discard: false)
+            let outputURL = self.salvagedURL ?? self.finishAudioFileLocked(discard: false)
+            self.salvagedURL = nil
             self._recording.withLock { $0 = false }
             self.liveLevelNormalizerLock.withLock { $0.reset() }
             self.hpFilterPrev = 0
@@ -723,14 +734,12 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         sessionQueue.async {
             self.cancelWatchdog()
             self.teardownSessionLocked()
-            let discardURL = self.finishAudioFileLocked(discard: true)
+            self.salvagedURL = nil
+            _ = self.finishAudioFileLocked(discard: true)
             self._recording.withLock { $0 = false }
             self.liveLevelNormalizerLock.withLock { $0.reset() }
             self.hpFilterPrev = 0
             self.hpFilterPrevOut = 0
-            if let discardURL {
-                try? FileManager.default.removeItem(at: discardURL)
-            }
             DispatchQueue.main.async {
                 self.isRecording = false
                 self.audioLevel = 0.0

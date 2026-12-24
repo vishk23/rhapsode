@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/vishk23/rhapsode/releases/latest"><img src="https://img.shields.io/github/v/release/vishk23/rhapsode?color=7c3aed&label=download" alt="Latest release"></a>
   <a href="https://github.com/vishk23/rhapsode/actions/workflows/ci.yml"><img src="https://github.com/vishk23/rhapsode/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/macOS-13%2B-blue" alt="macOS 13+">
+  <img src="https://img.shields.io/badge/macOS-14%2B-blue" alt="macOS 14+">
   <img src="https://img.shields.io/github/license/vishk23/rhapsode?color=f1c40f" alt="MIT license">
   <img src="https://img.shields.io/badge/price-free%20(BYO%20API%20key)-2ea44f" alt="Free">
 </p>
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub>Built on <a href="https://github.com/zachlatta/freeflow">FreeFlow</a> by <a href="https://github.com/zachlatta">@zachlatta</a> · macOS 13+ · Apple Silicon &amp; Intel</sub>
+  <sub>Built on <a href="https://github.com/zachlatta/freeflow">FreeFlow</a> by <a href="https://github.com/zachlatta">@zachlatta</a> · macOS 14+ · Apple Silicon &amp; Intel</sub>
 </p>
 
 ---
@@ -118,7 +118,7 @@ No app server. Audio goes to your configured transcription provider (Groq by def
 
 ## Requirements
 
-- macOS 13+ (Apple Intelligence offline polish needs macOS 26+; ScreenCaptureKit context capture needs 14+)
+- macOS 14+ (Apple Intelligence offline polish needs macOS 26+)
 - A free [Groq](https://groq.com) API key (or any OpenAI-compatible endpoint — configurable base URLs and models)
 - Optional: [ElevenLabs](https://elevenlabs.io) key for voice cloning, `whisper-cpp` via Homebrew for offline
 

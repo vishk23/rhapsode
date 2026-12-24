@@ -38,3 +38,11 @@ final class FillerFilterTests: XCTestCase {
         XCTAssertEqual(FillerFilter.clean(text), text)
     }
 }
+
+final class OnlyFillerTests: XCTestCase {
+    func testOnlyFiller() {
+        XCTAssertTrue(FillerFilter.isOnlyFiller("Um, uh, um."))
+        XCTAssertTrue(FillerFilter.isOnlyFiller(" "))
+        XCTAssertFalse(FillerFilter.isOnlyFiller("Um, call me back"))
+    }
+}

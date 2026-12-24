@@ -8,6 +8,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NetworkMonitor.shared.start()
+        // Warm the on-device model now so the first dictation does not wait for it.
+        LocalParakeetTranscriber.preload()
 
         NotificationCenter.default.addObserver(
             self,

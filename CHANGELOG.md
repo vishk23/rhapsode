@@ -10,8 +10,34 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 
 ## [Unreleased]
 
+### Added
+
+- **Parakeet Ultra runs on-device.** When its model is installed, it stays loaded and
+  transcribes alongside the cloud. If the cloud fails or takes more than about 1.2
+  to 3 seconds (longer clips get longer), the on-device text is used straight away.
+  Before, the app waited 4 seconds and then loaded a model from scratch.
+- Escape now cancels hold-to-talk recordings, not just toggle ones.
+- Rhapsode says when the mic delivered nothing, names each word it learns, and plays
+  a sound if you press the shortcut while it is still working on the last dictation.
+
+### Changed
+
+- Rhapsode now needs macOS 14 or later.
+- Screen context can no longer hold up a paste by more than 0.8 seconds, and a stalled
+  cleanup request gives up sooner on short dictations.
+- Saving a dictation no longer re-reads every stored screenshot before pasting.
+- Each dictation logs how long transcription, context and cleanup took.
+
 ### Fixed
 
+- **Dictations that used to vanish are kept.** Losing the mic part-way transcribes what
+  was captured, a dictation cancelled while processing stays in history for Retry, and
+  cleanup can no longer blank out real speech.
+- Retry uses the original app's dictation mode, and an empty retry keeps the old text.
+- A stalled realtime server falls back to file upload after 5 seconds.
+- A recording started from the menu stops on the first shortcut press.
+- A stuck recording start no longer risks freezing the app or holding the mic open.
+- Cancelled recordings no longer leave temporary audio files behind.
 - **Screen context works again.** Groq shut down `qwen/qwen3.6-27b` on September
   14, so every dictation silently lost its screen names and activity summary. The
   context model is now `qwen/qwen3.8-27b`, with thinking turned off for speed.

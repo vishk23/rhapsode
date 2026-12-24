@@ -19,9 +19,9 @@ class TranscriptionService {
     private let transcriptionModel: String
     private let language: String?
     private let vocabularyTerms: [String]
-    /// Fired when a dictation was produced by the on-device fallback rather than
-    /// the cloud provider, so the UI can say so.
-    var onUsedLocalFallback: (() -> Void)?
+    /// Fired when the on-device engine produced the dictation, so the UI can say so.
+    /// Passes whether the cloud attempt failed (true) or was only slow (false).
+    var onUsedLocalFallback: ((Bool) -> Void)?
     private var transcriptionResponseFormat: String {
         Self.responseFormat(forModel: transcriptionModel)
     }
@@ -88,102 +88,56 @@ class TranscriptionService {
         }
     }
 
-    /// Once the provider has been silent this long, local inference starts in
-    /// parallel (a hedged request) — whichever finishes first wins. Groq normally
-    /// answers in under a second, so the hedge rarely fires.
-    private static let localHedgeDelaySeconds: TimeInterval = 4
-
     // Upload audio file, submit for transcription, return text.
     //
-    // Local whisper is the safety net for EVERY remote failure — offline, DNS,
-    // 5xx, 429, auth/config errors, malformed responses — and a hedge timer covers
-    // the merely-slow provider. Only user cancellation propagates without a local
-    // attempt. When the local fallback isn't installed, behavior is unchanged.
+    // An on-device engine covers EVERY remote failure (offline, 5xx, 429, bad key,
+    // malformed response) and a merely slow provider: see TranscriptionRace. Only
+    // user cancellation propagates. With no local engine installed it's cloud only.
     func transcribe(fileURL: URL) async throws -> String {
-        guard LocalWhisperTranscriber.isAvailable else {
+        let started = CFAbsoluteTimeGetCurrent()
+        guard let engine = localEngine() else {
             return try await transcribeRemote(fileURL: fileURL)
         }
 
-        let localHedgeStarted = LockedFlag()
-        return try await withThrowingTaskGroup(of: TranscriptionRaceOutcome.self) { group in
-            group.addTask {
-                do { return .remote(.success(try await self.transcribeRemote(fileURL: fileURL))) }
-                catch { return .remote(.failure(error)) }
-            }
-            group.addTask { [language, vocabularyTerms] in
-                do {
-                    try await Task.sleep(nanoseconds: UInt64(Self.localHedgeDelaySeconds * 1_000_000_000))
-                } catch {
-                    return .localHedgeSkipped // group cancelled — a winner already returned
-                }
-                localHedgeStarted.set()
-                os_log(
-                    .info, log: transcriptionLog,
-                    "provider silent for %.0fs — starting local whisper hedge",
-                    Self.localHedgeDelaySeconds
-                )
-                do {
-                    return .local(.success(try await LocalWhisperTranscriber.transcribe(
-                        fileURL: fileURL, language: language, vocabularyTerms: vocabularyTerms
-                    )))
-                } catch {
-                    return .local(.failure(error))
-                }
-            }
+        // 16 kHz mono PCM16, so 32,000 bytes per second.
+        let audioSeconds = Double(max(0, fileSizeBytes(for: fileURL))) / 32_000
+        let outcome = try await TranscriptionRace.run(
+            cloudGrace: TranscriptionRace.cloudGrace(audioSeconds: audioSeconds),
+            localDelay: engine.startDelay,
+            cloud: { try await self.transcribeRemote(fileURL: fileURL) },
+            local: { try await engine.transcribe(fileURL) }
+        )
+        os_log(
+            .default, log: transcriptionLog,
+            "transcribed %.1fs of audio in %.2fs via %{public}@ (cloud failed: %{public}@)",
+            audioSeconds, CFAbsoluteTimeGetCurrent() - started,
+            outcome.source == .cloud ? "cloud" : engine.name, outcome.cloudFailed ? "yes" : "no"
+        )
+        if outcome.source == .local {
+            onUsedLocalFallback?(outcome.cloudFailed)
+        }
+        return outcome.text
+    }
 
-            var remoteError: Error?
-            var localError: Error?
-            while let outcome = try await group.next() {
-                switch outcome {
-                case .remote(.success(let text)):
-                    group.cancelAll()
-                    return text
-                case .remote(.failure(let error)):
-                    if error is CancellationError {
-                        group.cancelAll()
-                        throw error
-                    }
-                    remoteError = error
-                    if let localError {
-                        // Hedge already ran and failed too — nothing left to try.
-                        throw remoteError ?? localError
-                    }
-                    if !localHedgeStarted.isSet {
-                        // Remote died before the hedge fired: go local immediately.
-                        group.cancelAll()
-                        os_log(
-                            .info, log: transcriptionLog,
-                            "cloud transcription failed (%{public}@) — falling back to local whisper",
-                            error.localizedDescription
-                        )
-                        let text = try await LocalWhisperTranscriber.transcribe(
-                            fileURL: fileURL, language: language, vocabularyTerms: vocabularyTerms
-                        )
-                        onUsedLocalFallback?()
-                        return text
-                    }
-                    // Hedge is mid-inference; let its result decide.
-                case .local(.success(let text)):
-                    group.cancelAll()
-                    if let remoteError {
-                        os_log(
-                            .info, log: transcriptionLog,
-                            "local whisper salvaged the dictation after remote failure: %{public}@",
-                            remoteError.localizedDescription
-                        )
-                    }
-                    onUsedLocalFallback?()
-                    return text
-                case .local(.failure(let error)):
-                    localError = error
-                    if let remoteError { throw remoteError }
-                    // Remote still in flight — it may yet succeed.
-                case .localHedgeSkipped:
-                    continue
-                }
+    private struct LocalEngine {
+        let name: String
+        /// Parakeet stays loaded, so it starts at once. whisper-cli loads its model
+        /// on every run, so it only starts once the provider looks slow.
+        let startDelay: TimeInterval
+        let transcribe: (URL) async throws -> String
+    }
+
+    private func localEngine() -> LocalEngine? {
+        if LocalParakeetTranscriber.isAvailable, LocalParakeetTranscriber.supports(language: language) {
+            return LocalEngine(name: "parakeet", startDelay: 0) {
+                try await LocalParakeetTranscriber.transcribe(fileURL: $0)
             }
-            throw remoteError ?? localError
-                ?? TranscriptionError.transcriptionFailed("No transcription result")
+        }
+        guard LocalWhisperTranscriber.isAvailable else { return nil }
+        return LocalEngine(name: "whisper-cli", startDelay: 1) { [language, vocabularyTerms] in
+            try await LocalWhisperTranscriber.transcribe(
+                fileURL: $0, language: language, vocabularyTerms: vocabularyTerms
+            )
         }
     }
 
@@ -502,26 +456,6 @@ class TranscriptionService {
         }
 
         return text
-    }
-}
-
-private enum TranscriptionRaceOutcome {
-    case remote(Result<String, Error>)
-    case local(Result<String, Error>)
-    case localHedgeSkipped
-}
-
-/// Minimal thread-safe latch for coordinating the hedge race.
-private final class LockedFlag {
-    private let lock = NSLock()
-    private var value = false
-    var isSet: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return value
-    }
-    func set() {
-        lock.lock(); defer { lock.unlock() }
-        value = true
     }
 }
 

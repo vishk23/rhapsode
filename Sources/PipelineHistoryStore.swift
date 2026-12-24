@@ -163,8 +163,9 @@ final class PipelineHistoryStore {
             do {
                 let request = pipelineHistoryRequest()
                 request.sortDescriptors = [NSSortDescriptor(key: "timestamp", ascending: false)]
-                guard let entities = try? container.viewContext.fetch(request), entities.count > maxCount else { return }
-                let dropped = entities[maxCount...]
+                // Skip the rows being kept so their screenshots are never read from disk.
+                request.fetchOffset = maxCount
+                guard let dropped = try? container.viewContext.fetch(request), !dropped.isEmpty else { return }
                 audioFileNames = dropped.compactMap(\.audioFileName)
                 for entity in dropped {
                     container.viewContext.delete(entity)

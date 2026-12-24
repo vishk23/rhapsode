@@ -148,6 +148,15 @@ Behavior:
         return override > 0 ? override : 20
     }
 
+    /// An explicit override wins (slow local LLMs need it). Otherwise: cleanup normally takes about a second, so a stalled request should give way to
+    /// on-device cleanup quickly. Long transcripts get up to the full timeout.
+    private func cleanupTimeoutSeconds(for transcript: String) -> TimeInterval {
+        if UserDefaults.standard.double(forKey: "post_processing_timeout_seconds") > 0 {
+            return postProcessingTimeoutSeconds
+        }
+        return min(postProcessingTimeoutSeconds, 6 + Double(transcript.count) / 250)
+    }
+
     init(
         apiKey: String,
         baseURL: String = "https://api.groq.com/openai/v1",
@@ -189,7 +198,7 @@ Behavior:
         }
         let modeModelOverride = mode?.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        let timeoutSeconds = postProcessingTimeoutSeconds
+        let timeoutSeconds = cleanupTimeoutSeconds(for: transcript)
         return try await withThrowingTaskGroup(of: PostProcessingResult.self) { group in
             group.addTask { [weak self] in
                 guard let self else {
@@ -627,6 +636,10 @@ Model: \(model)
         }
 
         let sanitizedTranscript = sanitizePostProcessedTranscript(content)
+        // "Nothing to keep" is only believable when the dictation was nothing but filler.
+        if sanitizedTranscript.isEmpty, !FillerFilter.isOnlyFiller(transcript) {
+            throw PostProcessingError.emptyOutput
+        }
         // A refusal is never valid output from a formatting layer — the user's
         // words must paste no matter their content. Unconditional (not behind
         // the guard toggle): the guard only arms when the RAW looks like an

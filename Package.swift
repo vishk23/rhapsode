@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "VoiceBank",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v14)],
     targets: [
         .target(name: "VoiceBank", path: "Sources/VoiceBank"),
         .testTarget(

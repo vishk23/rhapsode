@@ -1117,14 +1117,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
             language: resolvedTranscriptionLanguage,
             vocabularyTerms: Self.vocabularyTerms(from: customVocabulary)
         )
-        service.onUsedLocalFallback = { [weak self] in
-            DispatchQueue.main.async { self?.lastDictationTranscribedLocally = true }
+        service.onUsedLocalFallback = { [weak self] cloudFailed in
+            DispatchQueue.main.async { self?.lastDictationTranscribedLocally = cloudFailed }
         }
         return service
     }
 
-    /// Set by the transcription race when on-device whisper produced the dictation;
-    /// consumed by the completion path to show the "Transcribed on-device" notice.
+    /// Set when the on-device engine rescued a dictation the cloud provider failed;
+    /// consumed by the completion path to show the notice. A slow provider that
+    /// local simply beat needs no notice.
     var lastDictationTranscribedLocally = false
 
     /// Split delimiter matches PostProcessingService.mergedVocabularyTerms — newline, comma, or semicolon.
@@ -1476,9 +1477,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
 
         let restoredContext = AppContext(
-            appName: nil,
-            bundleIdentifier: nil,
-            windowTitle: nil,
+            appName: item.contextAppName,
+            bundleIdentifier: item.contextBundleIdentifier,
+            windowTitle: item.contextWindowTitle,
             selectedText: nil,
             currentActivity: item.contextSummary,
             screenNames: item.contextScreenNames ?? [],
@@ -1534,14 +1535,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 postProcessingPrompt = result.prompt
 
                 await MainActor.run {
+                    // An empty retry must not wipe out text that was already good.
+                    let keepPrevious = finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        && !item.postProcessedTranscript.isEmpty
                     let updatedItem = PipelineHistoryItem(
                         intent: item.intent,
                         selectedText: item.selectedText,
                         capturedSelection: item.capturedSelection,
                         id: item.id,
                         timestamp: item.timestamp,
-                        rawTranscript: parsedTranscript.transcript,
-                        postProcessedTranscript: finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
+                        rawTranscript: keepPrevious ? item.rawTranscript : parsedTranscript.transcript,
+                        postProcessedTranscript: keepPrevious
+                            ? item.postProcessedTranscript
+                            : finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
                         postProcessingPrompt: postProcessingPrompt,
                         systemPrompt: item.systemPrompt,
                         contextSummary: item.contextSummary,
@@ -1549,7 +1555,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         contextPrompt: item.contextPrompt,
                         contextScreenshotDataURL: item.contextScreenshotDataURL,
                         contextScreenshotStatus: item.contextScreenshotStatus,
-                        postProcessingStatus: processingStatus,
+                        postProcessingStatus: keepPrevious
+                            ? "Retry heard nothing; kept the previous text" : processingStatus,
                         debugStatus: "Retried",
                         customVocabulary: item.customVocabulary,
                         audioFileName: item.audioFileName,
@@ -2054,6 +2061,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
 
         guard let action = shortcutSessionController.handle(event: event, isTranscribing: isTranscribing) else {
+            // Say so, or the user talks into a recording that never started.
+            if isTranscribing, event == .holdActivated || event == .toggleActivated {
+                playAlertSound(named: "Sosumi")
+            }
             return
         }
 
@@ -2085,8 +2096,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return true
         }
 
-        if pendingShortcutStartMode == .toggle || activeRecordingTriggerMode == .toggle {
-            cancelToggleShortcutSession()
+        if pendingShortcutStartMode != nil || activeRecordingTriggerMode != nil {
+            cancelRecordingSession()
             return true
         }
 
@@ -2121,8 +2132,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         stopAndTranscribe()
     }
 
-    private func cancelToggleShortcutSession() {
-        guard pendingShortcutStartMode == .toggle || activeRecordingTriggerMode == .toggle else { return }
+    private func cancelRecordingSession() {
+        guard pendingShortcutStartMode != nil || activeRecordingTriggerMode != nil else { return }
 
         cancelPendingShortcutStart()
         shortcutSessionController.reset()
@@ -2151,6 +2162,27 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    private static let cancelledStatus = "Cancelled. Retry to transcribe it."
+
+    private func recordUnprocessedDictation(from fileURL: URL, intent: SessionIntent, status: String) {
+        guard let saved = Self.saveAudioFile(from: fileURL) else { return }
+        recordUnprocessedDictation(fileName: saved.fileName, intent: intent, status: status)
+    }
+
+    /// Puts a dictation that never got transcribed in history, where Retry can reach it.
+    private func recordUnprocessedDictation(fileName: String, intent: SessionIntent, status: String) {
+        recordPipelineHistoryEntry(
+            rawTranscript: "",
+            postProcessedTranscript: "",
+            postProcessingPrompt: "",
+            systemPrompt: Self.resolvedSystemPrompt(customSystemPrompt),
+            context: fallbackContextAtStop(),
+            processingStatus: status,
+            intent: intent,
+            audioFileName: fileName
+        )
+    }
+
     private func cancelTranscription() {
         guard isTranscribing else { return }
 
@@ -2170,7 +2202,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         overlayManager.dismiss()
         audioRecorder.cleanup()
         if let transcribingAudioFileName {
-            Self.deleteAudioFile(transcribingAudioFileName)
+            // Escape is easy to hit by accident, so keep the audio where Retry can reach it.
+            recordUnprocessedDictation(fileName: transcribingAudioFileName, intent: transcribingIntent, status: Self.cancelledStatus)
             self.transcribingAudioFileName = nil
         }
         endCriticalDictationActivity()
@@ -2320,6 +2353,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // Open the transcription connection while the user speaks so the upload on
         // key-release skips DNS + TLS setup.
         LLMAPITransport.prewarm(baseURL: resolvedTranscriptionBaseURL)
+        LocalParakeetTranscriber.preload()
         beginRecording(triggerMode: triggerMode)
         os_log(.info, log: recordingLog, "startRecording() finished: %.3fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
     }
@@ -2606,10 +2640,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 overlayShown = true
             }
         }
-        audioRecorder.onRecordingFailure = { [weak self] error in
+        audioRecorder.onRecordingFailure = { [weak self] error, salvaged in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.cancelRecordingInitializationTimer()
+                if salvaged, self.isRecording {
+                    os_log(.error, log: recordingLog, "recording failed part-way, transcribing what was captured: %{public}@", error.localizedDescription)
+                    self.stopAndTranscribe()
+                    return
+                }
                 self.handleRecordingFailure(error)
             }
         }
@@ -2662,7 +2701,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         contextCaptureTask = nil
         capturedContext = nil
         tearDownRealtimeService()
-        audioRecorder.cleanup()
+        // Not cleanup(): that waits on the recorder's queue, which may be what is stuck,
+        // and it would leave a silent capture session holding the mic.
+        audioRecorder.cancelRecording()
         restoreAudioInterruptionIfNeeded()
         isRecording = false
         isTranscribing = false
@@ -3028,20 +3069,32 @@ final class AppState: ObservableObject, @unchecked Sendable {
         if let realtimeService {
             do {
                 try Task.checkCancellation()
+                let timeout = Task {
+                    try await Task.sleep(nanoseconds: UInt64(realtimeFinalTimeoutSeconds * 1_000_000_000))
+                    realtimeService.cancel()
+                }
+                defer { timeout.cancel() }
                 return try await withTaskCancellationHandler {
                     try await realtimeService.commitAndAwaitFinal()
                 } onCancel: {
                     realtimeService.cancel()
                 }
-            } catch is CancellationError {
-                throw CancellationError()
             } catch {
+                // The timeout above also surfaces as CancellationError, so ask the task itself.
                 try Task.checkCancellation()
                 return try await fileService.transcribe(fileURL: fileURL)
             }
         }
         return try await fileService.transcribe(fileURL: fileURL)
     }
+
+    /// Screen context starts when recording does, so it is normally ready by now.
+    /// Past this, cleanup goes ahead without it rather than hold up the paste.
+    private static let contextWaitSeconds: TimeInterval = 0.8
+    /// A realtime server that never sends its final event falls back to file upload.
+    private static let realtimeFinalTimeoutSeconds: TimeInterval = 5
+    /// Intent of the dictation being processed, for its history entry if cancelled.
+    private var transcribingIntent: SessionIntent = .dictation
 
     private func stopAndTranscribe() {
         cancelPendingShortcutStart()
@@ -3087,13 +3140,38 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
 
             guard self.isTranscribing else {
+                // Escaped before the audio was even saved.
+                inFlightContextTask?.cancel()
+                self.recordUnprocessedDictation(from: fileURL, intent: sessionIntent, status: Self.cancelledStatus)
+                try? FileManager.default.removeItem(at: fileURL)
                 self.tearDownRealtimeService()
                 self.audioRecorder.cleanup()
                 self.refreshAvailableMicrophonesIfNeeded()
                 return
             }
 
+            if HallucinationFilter.micWasDead(peakRMS: self.audioRecorder.lastPeakRMS) {
+                os_log(.error, log: recordingLog, "mic delivered no signal (peak RMS %.5f)", self.audioRecorder.lastPeakRMS)
+                self.isTranscribing = false
+                self.tearDownRealtimeService()
+                self.audioRecorder.onPCM16Samples = nil
+                inFlightContextTask?.cancel()
+                // Any signal at all might be a very quiet mic, so leave a way to retry it.
+                if self.audioRecorder.lastPeakRMS > 0 {
+                    self.recordUnprocessedDictation(from: fileURL, intent: sessionIntent, status: "Mic was nearly silent. Retry to transcribe it anyway.")
+                }
+                self.audioRecorder.cleanup()
+                self.endCriticalDictationActivity()
+                self.statusText = "Didn't hear anything"
+                self.clearPendingOverlayDismissToken()
+                self.overlayManager.showNotice("Didn't hear anything. Check your mic.")
+                self.refreshAvailableMicrophonesIfNeeded()
+                self.scheduleReadyStatusReset(after: 3, matching: ["Didn't hear anything"])
+                return
+            }
+
             let savedAudioFile = Self.saveAudioFile(from: fileURL)
+            self.transcribingIntent = sessionIntent
             let transcriptionFileURL = savedAudioFile?.fileURL ?? fileURL
             self.transcribingAudioFileName = savedAudioFile?.fileName
             self.statusText = "Transcribing..."
@@ -3123,8 +3201,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 return
             }
             self.transcriptionTask = Task {
+                let stoppedAt = CFAbsoluteTimeGetCurrent()
                 defer {
                     activeRealtime?.cancel()
+                    // A capture still running now would land in the next dictation.
+                    inFlightContextTask?.cancel()
                 }
                 do {
                     let transcriptionService = try self.makeTranscriptionService()
@@ -3134,6 +3215,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         fileURL: transcriptionFileURL
                     )
                     let rawTranscript = try await transcript
+                    let transcribedAt = CFAbsoluteTimeGetCurrent()
                     let parsedTranscript = Self.parseTranscriptCommands(
                         from: rawTranscript,
                         pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
@@ -3152,11 +3234,17 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     let appContext: AppContext
                     if let sessionContext {
                         appContext = sessionContext
-                    } else if let inFlightContext = await inFlightContextTask?.value {
+                    } else if let inFlightContextTask, let inFlightContext = await BoundedWait.value(
+                        of: inFlightContextTask,
+                        within: sessionIntent.persistedIntent == .dictation
+                            && CleanupGate.shouldSkipCleanup(transcript: parsedTranscript.transcript)
+                            ? 0 : Self.contextWaitSeconds
+                    ) {
                         appContext = inFlightContext
                     } else {
                         appContext = self.fallbackContextAtStop()
                     }
+                    let contextReadyAt = CFAbsoluteTimeGetCurrent()
                     try Task.checkCancellation()
                     await MainActor.run { [weak self] in
                         self?.debugStatusMessage = "Running post-processing"
@@ -3170,6 +3258,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         customSystemPrompt: self.customSystemPrompt,
                         outputLanguage: self.outputLanguage,
                         preserveExactWording: self.preserveExactWording
+                    )
+                    let cleanedAt = CFAbsoluteTimeGetCurrent()
+                    os_log(
+                        .default, log: recordingLog,
+                        "dictation ready in %.2fs (transcribe %.2f, context wait %.2f, cleanup %.2f)",
+                        cleanedAt - stoppedAt, transcribedAt - stoppedAt,
+                        contextReadyAt - transcribedAt, cleanedAt - contextReadyAt
                     )
                     try Task.checkCancellation()
 
@@ -3240,7 +3335,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 self.scheduleOverlayDismissAfterFailureIndicator(after: 2.5)
                             } else if transcribedLocally {
                                 self.clearPendingOverlayDismissToken()
-                                self.overlayManager.showNotice("Transcribed on-device — provider unreachable")
+                                self.overlayManager.showNotice("Transcribed on-device (cloud error)")
                             } else {
                                 self.clearPendingOverlayDismissToken()
                                 if !self.showPostTranscriptionUpdateReminderIfNeeded() {
@@ -3361,7 +3456,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
             for audioFileName in removedAudioFileNames {
                 Self.deleteAudioFile(audioFileName)
             }
-            pipelineHistory = pipelineHistoryStore.loadAllHistory()
+            // Mirrors what append just did on disk. Reloading here would re-read every
+            // stored screenshot (tens of MB) on the main thread after each dictation.
+            pipelineHistory = Array(([newEntry] + pipelineHistory).prefix(maxPipelineHistoryCount))
             if voiceBankEnabled,
                intent.persistedIntent == .dictation,
                let audioFileName {
@@ -3433,6 +3530,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             guard let self else { return nil }
             let context = await self.contextService.collectContext()
             await MainActor.run {
+                // A capture that outlived its dictation must not leak into the next one.
+                guard !Task.isCancelled else { return }
                 self.capturedContext = context
                 self.lastContextSummary = context.contextSummary
                 self.lastContextScreenshotDataURL = context.screenshotDataURL
@@ -3821,6 +3920,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
             : customVocabulary + "\n" + fresh.joined(separator: "\n")
         Task { @MainActor in
             VocabularyNotificationManager.shared.flashCheckmark()
+            if !self.isRecording, !self.isTranscribing {
+                self.overlayManager.showNotice("Learned \(fresh.joined(separator: ", ")). Edit in Settings.")
+            }
         }
         os_log(.info, log: recordingLog, "learned vocabulary from user edit: %{public}@", fresh.joined(separator: ", "))
     }

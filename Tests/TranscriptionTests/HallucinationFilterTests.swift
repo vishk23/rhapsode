@@ -185,3 +185,12 @@ final class HallucinationFilterTests: XCTestCase {
         XCTAssertEqual(result, "Ship it today.")
     }
 }
+
+final class DeadMicTests: XCTestCase {
+    func testOnlyASilentMicCountsAsDead() {
+        XCTAssertTrue(HallucinationFilter.micWasDead(peakRMS: 0))
+        XCTAssertTrue(HallucinationFilter.micWasDead(peakRMS: 0.0014))
+        // Quietest real dictation seen in practice.
+        XCTAssertFalse(HallucinationFilter.micWasDead(peakRMS: 0.0023))
+    }
+}

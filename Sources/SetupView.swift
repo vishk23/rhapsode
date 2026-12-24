@@ -1227,7 +1227,7 @@ struct SetupView: View {
                 }
                 do {
                     let recorder = AudioRecorder()
-                    recorder.onRecordingFailure = { [weak recorder] error in
+                    recorder.onRecordingFailure = { [weak recorder] error, _ in
                         guard let recorder else { return }
                         Task { @MainActor in
                             testAudioLevelCancellable?.cancel()

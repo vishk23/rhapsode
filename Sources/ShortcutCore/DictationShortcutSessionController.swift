@@ -68,9 +68,11 @@ final class DictationShortcutSessionController {
         }
     }
 
+    /// Starts a session without a key press (menu, button). No shortcut is held, so
+    /// the very next toggle press stops it.
     func beginManual(mode: RecordingTriggerMode) {
         activeMode = mode
-        toggleStopArmed = false
+        toggleStopArmed = true
     }
 
     func forceToggleMode() {

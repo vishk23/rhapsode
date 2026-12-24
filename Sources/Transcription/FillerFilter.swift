@@ -10,6 +10,12 @@ public enum FillerFilter {
     /// deliberate emphasis ("very very good").
     static let stutterThreshold = 3
 
+    public static func isOnlyFiller(_ text: String) -> Bool {
+        text.lowercased()
+            .split { !$0.isLetter && !$0.isNumber && $0 != "'" }
+            .allSatisfy { fillers.contains(String($0)) }
+    }
+
     public static func clean(_ text: String) -> String {
         let tokens = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         var kept: [String] = []

@@ -113,4 +113,12 @@ public enum HallucinationFilter {
         if kept.count == segments.count { return text } // nothing stripped
         return kept.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// Below this peak per-buffer RMS (0...1) the mic delivered nothing usable. Real
+    /// dictations from quiet mics have peaked as low as 0.0023, so keep this well under
+    /// that: it is for dead or muted mics, not for quiet speech.
+    public static let deadMicRMSFloor: Float = 0.0015
+    public static func micWasDead(peakRMS: Float) -> Bool {
+        peakRMS < deadMicRMSFloor
+    }
 }

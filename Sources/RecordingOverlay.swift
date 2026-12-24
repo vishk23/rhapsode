@@ -717,7 +717,8 @@ struct WaveformView: View {
         let pulse = travelingWave * 0.22 + shimmer * 0.06
 
         let saturationRelief = baseAmplitude * (0.74 + pulse)
-        let quietPulse = (1.0 - baseAmplitude) * (0.04 + pulse * 0.28)
+        // Flat at exactly zero, so a dead mic does not look like a working one.
+        let quietPulse = level > 0 ? (1.0 - baseAmplitude) * (0.04 + pulse * 0.28) : 0
         return min(saturationRelief + quietPulse, 1.0)
     }
 }
@@ -764,7 +765,8 @@ struct CompactWaveformView: View {
         let shimmer = CGFloat(0.5 + 0.5 * sin((pulseTime * 3.1) + Double(index) * 0.5))
         let pulse = traveling * 0.22 + shimmer * 0.06
         let saturationRelief = base * (0.74 + pulse)
-        let quietPulse = (1.0 - base) * (0.04 + pulse * 0.28)
+        // Flat at exactly zero, so a dead mic does not look like a working one.
+        let quietPulse = level > 0 ? (1.0 - base) * (0.04 + pulse * 0.28) : 0
         return min(saturationRelief + quietPulse, 1.0)
     }
 }

@@ -21,6 +21,47 @@ SOURCES = $(shell find Sources -name '*.swift' -type f | LC_ALL=C sort)
 TEST_RUNNER = $(BUILD_DIR)/RhapsodeTests
 RESOURCES = $(CONTENTS)/Resources
 ARCH ?= $(shell uname -m)
+MACOS_MIN = 14.0
+
+ifeq ($(ARCH),universal)
+ARCHS = arm64 x86_64
+else
+ARCHS = $(ARCH)
+endif
+ifneq ($(filter-out arm64 x86_64,$(ARCHS)),)
+$(error Unsupported ARCH "$(ARCH)": use arm64, x86_64 or universal)
+endif
+
+# Vendored SwiftPM package (FluidAudio behind a small facade), built as one
+# static library per architecture and linked into the flat swiftc build.
+SPEECH_DIR = Vendor/LocalSpeech
+SPEECH_SOURCES = $(SPEECH_DIR)/Package.swift $(SPEECH_DIR)/Package.resolved \
+	$(shell find $(SPEECH_DIR)/Sources -type f -name '*.swift')
+speech_bin = $(SPEECH_DIR)/.build/$(1)-apple-macosx/release
+speech_lib = $(call speech_bin,$(1))/libLocalSpeech.a
+SPEECH_LIBS = $(foreach arch,$(ARCHS),$(call speech_lib,$(arch)))
+
+# The app imports only LocalSpeech, but swiftc still has to find the C modules
+# underneath it; their module maps live in the package checkout.
+SPEECH_C_SOURCES = $(SPEECH_DIR)/.build/checkouts/FluidAudio/Sources
+SPEECH_MODULE_MAPS = $(foreach module,FastClusterWrapper MachTaskSelfWrapper,\
+	-Xcc -fmodule-map-file=$(SPEECH_C_SOURCES)/$(module)/include/module.modulemap)
+
+# $(1) = architecture, $(2) = output binary
+define compile_app
+swiftc \
+	-parse-as-library \
+	-o "$(2)" \
+	-sdk $(shell xcrun --show-sdk-path) \
+	-target $(1)-apple-macosx$(MACOS_MIN) \
+	-I $(call speech_bin,$(1))/Modules \
+	$(SPEECH_MODULE_MAPS) \
+	-L $(call speech_bin,$(1)) \
+	-lLocalSpeech \
+	-lc++ \
+	$(SOURCES)
+
+endef
 
 # Pick the icon source based on which bundle we are building. Dev builds get
 # a distinct hammer-on-waveform icon so a developer's dock shows at a glance
@@ -37,32 +78,16 @@ endif
 
 all: $(APP_EXECUTABLE_TARGET)
 
-$(APP_EXECUTABLE_TARGET): $(SOURCES) Info.plist $(ICON_ICNS)
+$(APP_EXECUTABLE_TARGET): $(SOURCES) $(SPEECH_LIBS) Info.plist $(ICON_ICNS)
 	@mkdir -p "$(MACOS_DIR)" "$(RESOURCES)"
 ifeq ($(ARCH),universal)
-	swiftc \
-		-parse-as-library \
-		-o "$(MACOS_DIR)/$(APP_NAME)-arm64" \
-		-sdk $(shell xcrun --show-sdk-path) \
-		-target arm64-apple-macosx13.0 \
-		$(SOURCES)
-	swiftc \
-		-parse-as-library \
-		-o "$(MACOS_DIR)/$(APP_NAME)-x86_64" \
-		-sdk $(shell xcrun --show-sdk-path) \
-		-target x86_64-apple-macosx13.0 \
-		$(SOURCES)
+	$(foreach arch,$(ARCHS),$(call compile_app,$(arch),$(MACOS_DIR)/$(APP_NAME)-$(arch)))
 	lipo -create -output "$(MACOS_DIR)/$(APP_NAME)" \
 		"$(MACOS_DIR)/$(APP_NAME)-arm64" \
 		"$(MACOS_DIR)/$(APP_NAME)-x86_64"
 	@rm "$(MACOS_DIR)/$(APP_NAME)-arm64" "$(MACOS_DIR)/$(APP_NAME)-x86_64"
 else
-	swiftc \
-		-parse-as-library \
-		-o "$(MACOS_DIR)/$(APP_NAME)" \
-		-sdk $(shell xcrun --show-sdk-path) \
-		-target $(ARCH)-apple-macosx13.0 \
-		$(SOURCES)
+	$(call compile_app,$(ARCH),$(MACOS_DIR)/$(APP_NAME))
 endif
 	@cp Info.plist "$(CONTENTS)/"
 	@plutil -replace CFBundleName -string "$(APP_NAME)" "$(CONTENTS)/Info.plist"
@@ -76,6 +101,11 @@ endif
 	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" --entitlements Rhapsode.entitlements "$(APP_BUNDLE)"
 	@echo "Built $(APP_BUNDLE)"
 
+# SwiftPM decides what to recompile; touch so make sees the library as current.
+$(SPEECH_DIR)/.build/%-apple-macosx/release/libLocalSpeech.a: $(SPEECH_SOURCES)
+	swift build -c release --package-path $(SPEECH_DIR) --arch $* --only-use-versions-from-resolved-file
+	@touch $@
+
 test: $(TEST_RUNNER)
 	swift test
 	@$(TEST_RUNNER)
@@ -86,7 +116,7 @@ $(TEST_RUNNER): Sources/AppContextService.swift Sources/LLMAPITransport.swift So
 		-parse-as-library \
 		-o "$(TEST_RUNNER)" \
 		-sdk $(shell xcrun --show-sdk-path) \
-		-target $(ARCH)-apple-macosx13.0 \
+		-target $(ARCH)-apple-macosx$(MACOS_MIN) \
 		Sources/AppContextService.swift Sources/LLMAPITransport.swift Sources/ModelConfiguration.swift Tests/AppContextServiceTests.swift
 
 icon: $(ICON_ICNS)

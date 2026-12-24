@@ -590,17 +590,9 @@ Selected text: \(selectedText ?? "None")
         appElement: AXUIElement,
         focusedWindowTitle: String?
     ) async -> (dataURL: String?, mimeType: String?, error: String?) {
-        // On macOS 14+ ScreenCaptureKit is both the capture API and the
-        // authorization oracle — CGPreflightScreenCaptureAccess is unreliable for
-        // rebuilt apps, so a failed SCK capture is the real permission signal.
-        if #unavailable(macOS 14.0), !CGPreflightScreenCaptureAccess() {
-            return (
-                nil,
-                nil,
-                "Screen recording permission not granted. Enable in System Settings > Privacy & Security > Screen Recording."
-            )
-        }
-
+        // ScreenCaptureKit is both the capture API and the authorization oracle:
+        // CGPreflightScreenCaptureAccess is unreliable for rebuilt apps, so a failed
+        // SCK capture is the real permission signal.
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]]
 
@@ -708,18 +700,7 @@ Selected text: \(selectedText ?? "None")
             }
         }
 
-        let fullScreenCapture: CGImage?
-        if #available(macOS 14.0, *) {
-            fullScreenCapture = await captureSCKImage(windowID: nil)
-        } else {
-            fullScreenCapture = CGWindowListCreateImage(
-                CGRect.infinite,
-                .optionOnScreenOnly,
-                kCGNullWindowID,
-                [.bestResolution]
-            )
-        }
-        guard let fullScreenImage = fullScreenCapture else {
+        guard let fullScreenImage = await captureSCKImage(windowID: nil) else {
             return (nil, nil, "Could not capture screenshot from the active window")
         }
 
@@ -737,10 +718,9 @@ Selected text: \(selectedText ?? "None")
         return (nil, nil, "Could not capture screenshot within size limits")
     }
 
-    /// ScreenCaptureKit capture path (macOS 14+): pass a windowID for a single
+    /// ScreenCaptureKit capture path: pass a windowID for a single
     /// window, or nil for the main display. Returns nil when unauthorized or the
     /// window is gone — callers treat that the same as a legacy capture failure.
-    @available(macOS 14.0, *)
     private func captureSCKImage(windowID: CGWindowID?) async -> CGImage? {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(
             false, onScreenWindowsOnly: true
@@ -773,18 +753,7 @@ Selected text: \(selectedText ?? "None")
         compression: Double? = nil,
         maxDimension: CGFloat? = nil
     ) async -> String? {
-        let capturedImage: CGImage?
-        if #available(macOS 14.0, *) {
-            capturedImage = await captureSCKImage(windowID: windowID)
-        } else {
-            capturedImage = CGWindowListCreateImage(
-                .null,
-                .optionIncludingWindow,
-                windowID,
-                [.bestResolution]
-            )
-        }
-        guard let image = capturedImage else {
+        guard let image = await captureSCKImage(windowID: windowID) else {
             return nil
         }
 
