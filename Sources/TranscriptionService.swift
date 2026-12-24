@@ -88,43 +88,53 @@ class TranscriptionService {
         }
     }
 
-    // Upload audio file, submit for transcription, return text.
+    // Transcribe an audio file and return its text.
     //
-    // An on-device engine covers EVERY remote failure (offline, 5xx, 429, bad key,
-    // malformed response) and a merely slow provider: see TranscriptionRace. Only
-    // user cancellation propagates. With no local engine installed it's cloud only.
+    // Parakeet goes first: it matched cloud Whisper in blind tests, is faster, and has
+    // no quota. The cloud covers what it can't do: languages it doesn't know, no model
+    // installed, a failure, or hearing nothing. Without Parakeet, the cloud races
+    // whisper-cli, which covers every remote failure and a merely slow provider.
     func transcribe(fileURL: URL) async throws -> String {
         let started = CFAbsoluteTimeGetCurrent()
-        guard let engine = localEngine() else {
-            return try await transcribeRemote(fileURL: fileURL)
-        }
-
-        // Out of cloud quota: go straight to on-device instead of sending a doomed upload.
-        if await LLMCooldownManager.shared.isInCooldown(transcriptionModel) {
+        if LocalParakeetTranscriber.isAvailable, LocalParakeetTranscriber.supports(language: language) {
             do {
-                let text = try await engine.transcribe(fileURL)
-                os_log(.default, log: transcriptionLog, "transcribed in %.2fs via %{public}@ (cloud quota used up)",
-                       CFAbsoluteTimeGetCurrent() - started, engine.name)
-                return text
+                let text = try await LocalParakeetTranscriber.transcribe(fileURL: fileURL)
+                if !text.isEmpty {
+                    os_log(.default, log: transcriptionLog, "transcribed in %.2fs via parakeet",
+                           CFAbsoluteTimeGetCurrent() - started)
+                    return text
+                }
+                // A second opinion only: if the cloud can't be reached, "nothing said" stands.
+                return (try? await transcribeRemote(fileURL: fileURL)) ?? ""
             } catch {
                 try Task.checkCancellation()
-                return try await transcribeRemote(fileURL: fileURL)
+                os_log(.error, log: transcriptionLog, "parakeet failed, using the cloud: %{public}@", error.localizedDescription)
             }
+        }
+
+        guard LocalWhisperTranscriber.isAvailable else {
+            return try await transcribeRemote(fileURL: fileURL)
         }
 
         // 16 kHz mono PCM16, so 32,000 bytes per second.
         let audioSeconds = Double(max(0, fileSizeBytes(for: fileURL))) / 32_000
         let outcome = try await TranscriptionRace.run(
             cloudGrace: TranscriptionRace.cloudGrace(audioSeconds: audioSeconds),
-            localDelay: engine.startDelay,
+            // whisper-cli loads its model on every run, so only start it once the cloud
+            // looks slow, unless the cloud's quota is already known to be spent.
+            localDelay: await LLMCooldownManager.shared.isInCooldown(transcriptionModel) ? 0 : 1,
             cloud: { try await self.transcribeRemote(fileURL: fileURL) },
-            local: { try await engine.transcribe(fileURL) }
+            local: { [language, vocabularyTerms] in
+                try await LocalWhisperTranscriber.transcribe(
+                    fileURL: fileURL, language: language, vocabularyTerms: vocabularyTerms
+                )
+            }
         )
         os_log(
             .default, log: transcriptionLog,
             "transcribed %.1fs of audio in %.2fs via %{public}@ (cloud failed: %{public}@)",
             audioSeconds, CFAbsoluteTimeGetCurrent() - started,
-            outcome.source == .cloud ? "cloud" : engine.name, outcome.cloudFailed ? "yes" : "no"
+            outcome.source == .cloud ? "cloud" : "whisper-cli", outcome.cloudFailed ? "yes" : "no"
         )
         if outcome.source == .local {
             // A spent quota is routine and on-device covers it, so it isn't reported as an error.
@@ -132,28 +142,6 @@ class TranscriptionService {
             onUsedLocalFallback?(outcome.cloudFailed && !quotaUsedUp)
         }
         return outcome.text
-    }
-
-    private struct LocalEngine {
-        let name: String
-        /// Parakeet stays loaded, so it starts at once. whisper-cli loads its model
-        /// on every run, so it only starts once the provider looks slow.
-        let startDelay: TimeInterval
-        let transcribe: (URL) async throws -> String
-    }
-
-    private func localEngine() -> LocalEngine? {
-        if LocalParakeetTranscriber.isAvailable, LocalParakeetTranscriber.supports(language: language) {
-            return LocalEngine(name: "parakeet", startDelay: 0) {
-                try await LocalParakeetTranscriber.transcribe(fileURL: $0)
-            }
-        }
-        guard LocalWhisperTranscriber.isAvailable else { return nil }
-        return LocalEngine(name: "whisper-cli", startDelay: 1) { [language, vocabularyTerms] in
-            try await LocalWhisperTranscriber.transcribe(
-                fileURL: $0, language: language, vocabularyTerms: vocabularyTerms
-            )
-        }
     }
 
     private func transcribeRemote(fileURL: URL) async throws -> String {

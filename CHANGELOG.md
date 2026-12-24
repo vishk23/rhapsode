@@ -12,10 +12,10 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 
 ### Added
 
-- **Parakeet Ultra runs on-device.** When its model is installed, it stays loaded and
-  transcribes alongside the cloud. If the cloud fails or takes more than about 1.2
-  to 3 seconds (longer clips get longer), the on-device text is used straight away.
-  Before, the app waited 4 seconds and then loaded a model from scratch.
+- **Parakeet Ultra transcribes on-device, first.** When its model is installed, it stays
+  loaded and handles dictation without the network. The cloud steps in for languages
+  it doesn't know, or if it fails or hears nothing. Without it, the cloud goes first
+  and on-device Whisper takes over after 1.2 to 3 seconds instead of 4.
 - Escape now cancels hold-to-talk recordings, not just toggle ones.
 - Rhapsode says when the mic delivered nothing, names each word it learns, and plays
   a sound if you press the shortcut while it is still working on the last dictation.
