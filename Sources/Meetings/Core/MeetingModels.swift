@@ -30,12 +30,15 @@ public struct Meeting: Codable, Identifiable, Equatable, Sendable {
     /// File names inside the meeting's folder.
     public var micAudioFile: String?
     public var systemAudioFile: String?
+    /// Questions the user wanted answered. Optional because older meetings have none on disk.
+    public var goals: [MeetingGoal]?
 
     public init(
         id: UUID = UUID(), title: String, createdAt: Date = Date(), duration: TimeInterval = 0,
         sourceApp: String? = nil, status: Status = .recording, userNotes: String = "", notes: String = "",
         notesEditedByUser: Bool = false, templateID: String = "general", segments: [TranscriptSegment] = [],
-        speakerNames: [String: String] = [:], micAudioFile: String? = nil, systemAudioFile: String? = nil
+        speakerNames: [String: String] = [:], micAudioFile: String? = nil, systemAudioFile: String? = nil,
+        goals: [MeetingGoal]? = nil
     ) {
         self.id = id
         self.title = title
@@ -51,6 +54,7 @@ public struct Meeting: Codable, Identifiable, Equatable, Sendable {
         self.speakerNames = speakerNames
         self.micAudioFile = micAudioFile
         self.systemAudioFile = systemAudioFile
+        self.goals = goals
     }
 
     public func displayName(forSpeaker key: String) -> String {

@@ -739,6 +739,9 @@ struct GeneralSettingsView: View {
                 SettingsCard("Cleanup", icon: "sparkles") {
                     cleanupSection
                 }
+                SettingsCard("Meeting Assistant", icon: "sparkles.rectangle.stack") {
+                    MeetingAssistantSettings(assistant: .shared)
+                }
                 SettingsCard("Offline Fallback", icon: "bolt.horizontal.circle") {
                     offlineFallbackSection
                 }

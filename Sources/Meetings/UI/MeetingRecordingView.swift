@@ -6,6 +6,7 @@ struct MeetingRecordingView: View {
     @ObservedObject var model: MeetingUIModel
     let onBack: () -> Void
 
+    @ObservedObject private var assistant = MeetingAssistant.shared
     @StateObject private var detail: MeetingDetailModel
     @AppStorage("meeting_live_transcript_hidden") private var hidesTranscript = false
 
@@ -43,6 +44,12 @@ struct MeetingRecordingView: View {
             Spacer(minLength: 4)
             RecordingLevels(meters: model.meters)
             Spacer(minLength: 4)
+            Button { assistant.isOn.toggle() } label: {
+                Label(assistant.isOn ? "Close assistant" : "Open assistant", systemImage: "sparkles")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(assistant.isOn ? Color.accentColor : Color.primary)
+            }
+            .help(assistant.isOn ? "Close the assistant" : "Open the assistant: it answers questions and tracks what you need to find out")
             Button {
                 hidesTranscript.toggle()
             } label: {

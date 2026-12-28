@@ -35,7 +35,7 @@ final class MeetingController: ObservableObject {
     @Published private(set) var micLevel: Float = 0
     @Published private(set) var systemLevel: Float = 0
     /// Rough transcript while recording, oldest first. Replaced by the final one afterwards.
-    /// This is also the feed a future live assistant will read.
+    /// This is also what the live assistant reads.
     @Published private(set) var liveSegments: [TranscriptSegment] = []
     /// Problems worth showing during a recording ("Can't hear the call").
     @Published private(set) var warning: String?
@@ -506,6 +506,10 @@ final class MeetingController: ObservableObject {
         }
     }
 
+    func setGoals(_ goals: [MeetingGoal], for id: UUID) {
+        update(id, saveAfter: Self.typingSaveDelay) { $0.goals = goals.isEmpty ? nil : goals }
+    }
+
     func rename(_ id: UUID, to title: String) {
         update(id, saveAfter: Self.typingSaveDelay) { $0.title = title }
     }
@@ -744,7 +748,7 @@ final class MeetingController: ObservableObject {
     // MARK: - Settings
 
     /// Read from where `AppState` saves them, so meetings need no wiring to it.
-    private static var vocabulary: [String] {
+    static var vocabulary: [String] {
         AppState.vocabularyTerms(from: UserDefaults.standard.string(forKey: "custom_vocabulary") ?? "")
     }
 

@@ -300,6 +300,12 @@ final class NotesWriter {
         result.timeoutInterval = 180
         result.setValue("Bearer \(provider.apiKey)", forHTTPHeaderField: "Authorization")
         result.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        result.httpBody = try JSONSerialization.data(
+            withJSONObject: Self.payload(request, model: model, maxOutput: maxOutput, effort: effort))
+        return result
+    }
+
+    static func payload(_ request: NotesRequest, model: String, maxOutput: Int, effort: String) -> [String: Any] {
         var payload: [String: Any] = [
             "model": model,
             // Some freedom of phrasing without making things up.
@@ -320,11 +326,10 @@ final class NotesWriter {
             if let include = config.includeReasoning { payload["include_reasoning"] = include }
             payload["max_completion_tokens"] = maxOutput
         }
-        result.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        return result
+        return payload
     }
 
-    private static func reply(in data: Data, model: String) -> (text: String, truncated: Bool)? {
+    static func reply(in data: Data, model: String) -> (text: String, truncated: Bool)? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choice = (json["choices"] as? [[String: Any]])?.first,
               let message = choice["message"] as? [String: Any] else { return nil }

@@ -7,7 +7,7 @@ import Foundation
 ///    dropped ("chat g p t" -> "ChatGPT", "chargebee" -> "ChargeBee")
 /// 2. fuzzy — single token whose edit-distance ratio to the term is <= 0.34 AND whose
 ///    phonetic code matches ("grok" -> "Groq", "kava" -> "Cava", "duncan" ->
-///    "Dunkin'"), while "grow" keeps its distinct code and survives. Unlike classic
+///    "Dunkin'"; in long words an extra r is allowed), while "grow" keeps its distinct code and survives. Unlike classic
 ///    Soundex the first letter is grouped too, so K/C homophones can match.
 public enum VocabularyCorrector {
     static let maxEditRatio = 0.34
@@ -115,7 +115,18 @@ public enum VocabularyCorrector {
         let distance = levenshtein(w, t)
         let ratio = Double(distance) / Double(max(w.count, t.count))
         guard ratio <= maxEditRatio else { return false }
-        return phoneticCode(w) == phoneticCode(t) && firstLettersCompatible(w, t)
+        guard firstLettersCompatible(w, t) else { return false }
+        let codes = (phoneticCode(w), phoneticCode(t))
+        if codes.0 == codes.1 { return true }
+        // An unstressed vowel is easily written with an r ("Supabase" -> "superbase").
+        // Only for long, otherwise near-identical words, and not at the end, where the r
+        // makes another word ("granular" is not "Granola").
+        return min(w.count, t.count) >= 7 && ratio <= 0.25 && codes.0.indices.dropLast().contains { index in
+            guard codes.0[index] == "6" else { return false }
+            var without = codes.0
+            without.remove(at: index)
+            return without == codes.1
+        }
     }
 
     /// Word-initial sounds are far more discriminating than the coarse phonetic

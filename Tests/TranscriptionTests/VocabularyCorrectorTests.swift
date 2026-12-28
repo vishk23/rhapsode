@@ -156,4 +156,12 @@ final class DictionaryEchoGuardTests: XCTestCase {
     func testEmptyVocabularyNeverFlags() {
         XCTAssertFalse(DictionaryEchoGuard.isEcho(transcript: "anything at all", vocabulary: []))
     }
+
+    func testExtraRInsideALongName() {
+        let terms = ["Supabase", "Granola", "Cava"]
+        XCTAssertEqual(VocabularyCorrector.correct("Is Superbase, down?", vocabulary: terms), "Is Supabase, down?")
+        for text in ["more granular notes", "the database is super", "a carver"] {
+            XCTAssertEqual(VocabularyCorrector.correct(text, vocabulary: terms), text)
+        }
+    }
 }

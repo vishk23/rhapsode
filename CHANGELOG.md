@@ -17,6 +17,11 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
   type, then a final transcript with speaker labels and written notes. Audio is
   transcribed on this Mac; only the transcript and what you typed go to your AI provider
   to write the notes. Requires the Parakeet model.
+- **A live assistant for meetings.** A small floating panel answers what you're asked,
+  ticks off the questions you wanted answered, suggests what to ask next, and takes your
+  own questions. It looks things up in earlier meeting notes and a folder you choose, and
+  says so when it doesn't know. While it is open the live transcript goes to your AI
+  provider; closed, it sends nothing. Settings has a sample call to try it on.
 - **Parakeet Ultra transcribes on-device, first.** When its model is installed, it stays
   loaded and handles dictation without the network. The cloud steps in for languages
   it doesn't know, or if it fails or hears nothing. Without it, the cloud goes first
@@ -45,6 +50,9 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 
 ### Fixed
 
+- Long names from your dictionary are recognized when an extra "r" is heard in them
+  ("Superbase" becomes "Supabase").
+- The app builds with Swift 6.4, and rebuilds its speech library after an Xcode update.
 - **Settings → Run Log no longer freezes the app.** It drew every saved run at once;
   now it draws only the ones on screen.
 - **Dictations that used to vanish are kept.** Losing the mic part-way transcribes what

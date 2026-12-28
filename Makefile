@@ -37,7 +37,8 @@ endif
 SPEECH_DIR = Vendor/LocalSpeech
 SPEECH_SOURCES = $(SPEECH_DIR)/Package.swift $(SPEECH_DIR)/Package.resolved \
 	$(shell find $(SPEECH_DIR)/Sources -type f -name '*.swift')
-speech_bin = $(SPEECH_DIR)/.build/$(1)-apple-macosx/release
+# Where a build ends up depends on the Swift version, so the results are copied here.
+speech_bin = $(SPEECH_DIR)/.build/app-$(1)
 speech_lib = $(call speech_bin,$(1))/libLocalSpeech.a
 SPEECH_LIBS = $(foreach arch,$(ARCHS),$(call speech_lib,$(arch)))
 
@@ -55,7 +56,7 @@ swiftc \
 	-o "$(2)" \
 	-sdk $(shell xcrun --show-sdk-path) \
 	-target $(1)-apple-macosx$(MACOS_MIN) \
-	-I $(call speech_bin,$(1))/Modules \
+	-I $(call speech_bin,$(1)) \
 	$(SPEECH_MODULE_MAPS) \
 	-L $(call speech_bin,$(1)) \
 	-lLocalSpeech \
@@ -102,10 +103,20 @@ endif
 	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" --entitlements Rhapsode.entitlements "$(APP_BUNDLE)"
 	@echo "Built $(APP_BUNDLE)"
 
-# SwiftPM decides what to recompile; touch so make sees the library as current.
-$(SPEECH_DIR)/.build/%-apple-macosx/release/libLocalSpeech.a: $(SPEECH_SOURCES)
-	swift build -c release --package-path $(SPEECH_DIR) --arch $* --only-use-versions-from-resolved-file
-	@touch $@
+# A Swift module only works with the compiler that made it, so an Xcode update has to
+# rebuild this one. The file changes only when the compiler does.
+SPEECH_COMPILER = $(SPEECH_DIR)/.build/app-compiler
+$(shell mkdir -p $(SPEECH_DIR)/.build; swiftc --version 2>/dev/null | cmp -s - $(SPEECH_COMPILER) \
+	|| swiftc --version > $(SPEECH_COMPILER) 2>/dev/null)
+
+SPEECH_BUILD = swift build -c release --package-path $(SPEECH_DIR) --only-use-versions-from-resolved-file
+
+$(SPEECH_DIR)/.build/app-%/libLocalSpeech.a: $(SPEECH_SOURCES) $(SPEECH_COMPILER)
+	$(SPEECH_BUILD) --arch $*
+	@mkdir -p $(@D)
+	@bin="$$($(SPEECH_BUILD) --arch $* --show-bin-path)"; modules="$$bin"; \
+		if [ -d "$$bin/Modules" ]; then modules="$$bin/Modules"; fi; \
+		cp -R "$$modules/LocalSpeech.swiftmodule" $(@D)/ && cp "$$bin/libLocalSpeech.a" $@
 
 test: $(TEST_RUNNER)
 	swift test

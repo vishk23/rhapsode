@@ -9,7 +9,11 @@ final class MeetingPanels {
     static let shared = MeetingPanels()
 
     private static let pillOriginKey = "meeting_pill_origin"
+    private static let assistantOriginKey = "meeting_assistant_origin"
     private let model = MeetingUIModel.shared
+    private let assistant = MeetingAssistant.shared
+    private var assistantPanel: NSPanel?
+    private var assistantMoves: AnyCancellable?
     private var pill: NSPanel?
     private var prompt: NSPanel?
     private var promptTimer: Timer?
@@ -30,8 +34,19 @@ final class MeetingPanels {
                 if let app { self?.showPrompt(app: app) } else { self?.hidePrompt() }
             }.store(in: &subscriptions)
 
+        assistant.start()
+        assistant.$session.combineLatest(assistant.$isOn, assistant.$isSample).map { $1 || $2 ? $0 : nil }
+            .removeDuplicates { $0 === $1 }
+            .sink { [weak self] session in
+                self?.hideAssistant()
+                if let session { self?.showAssistant(session) }
+            }.store(in: &subscriptions)
+
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
-            .sink { [weak self] _ in self?.placePill() }.store(in: &subscriptions)
+            .sink { [weak self] _ in
+                self?.placePill()
+                self?.placeAssistant()
+            }.store(in: &subscriptions)
     }
 
     // MARK: Pill
@@ -64,6 +79,38 @@ final class MeetingPanels {
         pill = nil
     }
 
+    // MARK: Assistant
+
+    private func showAssistant(_ session: AssistSession) {
+        let panel = Self.makePanel(AssistantView(assistant: assistant, session: session), takesTyping: true)
+        // Left out of screen sharing where macOS still allows an app to ask for that.
+        panel.sharingType = .none
+        assistantPanel = panel
+        placeAssistant()
+        assistantMoves = NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: panel).sink { [weak self] _ in
+            guard let self, !self.isPlacingPill, let origin = self.assistantPanel?.frame.origin else { return }
+            UserDefaults.standard.set(NSStringFromPoint(origin), forKey: Self.assistantOriginKey)
+        }
+        panel.orderFrontRegardless()
+    }
+
+    private func placeAssistant() {
+        guard let assistantPanel, let main = NSScreen.main ?? NSScreen.screens.first else { return }
+        isPlacingPill = true
+        let area = main.visibleFrame, size = assistantPanel.frame.size
+        let saved = UserDefaults.standard.string(forKey: Self.assistantOriginKey).map(NSPointFromString)
+            ?? NSPoint(x: area.maxX - size.width - 16, y: area.midY - size.height / 2)
+        assistantPanel.setFrameOrigin(UIPanelPlacement.origin(
+            saved: saved, size: size, screens: NSScreen.screens.map(\.visibleFrame), main: area))
+        isPlacingPill = false
+    }
+
+    private func hideAssistant() {
+        assistantMoves = nil
+        assistantPanel?.close()
+        assistantPanel = nil
+    }
+
     // MARK: Prompt
 
     private func showPrompt(app: String) {
@@ -90,9 +137,9 @@ final class MeetingPanels {
         prompt = nil
     }
 
-    private static func makePanel<Content: View>(_ content: Content) -> NSPanel {
+    private static func makePanel<Content: View>(_ content: Content, takesTyping: Bool = false) -> NSPanel {
         let host = FirstClickHostingView(rootView: content)
-        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+        let panel = (takesTyping ? TypingPanel.self : NSPanel.self).init(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = host
         panel.backgroundColor = .clear
@@ -107,6 +154,11 @@ final class MeetingPanels {
     }
 }
 
+/// Can be typed in without bringing Rhapsode in front of the call.
+private final class TypingPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 /// These panels are never the key window, so without this the first click would only focus them.
 private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -114,6 +166,7 @@ private final class FirstClickHostingView<Content: View>: NSHostingView<Content>
 
 struct RecordingPill: View {
     @ObservedObject var model: MeetingUIModel
+    @ObservedObject var assistant = MeetingAssistant.shared
     let openNotes: () -> Void
 
     var body: some View {
@@ -135,6 +188,18 @@ struct RecordingPill: View {
             .accessibilityHint("Opens your notes")
             .accessibilityAction(.default, openNotes)
 
+            Button { assistant.isOn.toggle() } label: {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12))
+                    .foregroundStyle(assistant.isOn ? Color.accentColor : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 4)
+            .help(assistant.isOn ? "Close the assistant" : "Open the assistant")
+            .accessibilityLabel(assistant.isOn ? "Close the assistant" : "Open the assistant")
+
             Button(action: model.stop) {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 10))
@@ -150,7 +215,7 @@ struct RecordingPill: View {
             .accessibilityLabel("Stop recording")
         }
         // A fixed width: the panel doesn't resize as the time grows.
-        .frame(width: 196, height: 38)
+        .frame(width: 222, height: 38)
         .background(Capsule(style: .circular).fill(Color(nsColor: .windowBackgroundColor)))
         .overlay(Capsule(style: .circular).strokeBorder(Color.primary.opacity(0.12)))
     }

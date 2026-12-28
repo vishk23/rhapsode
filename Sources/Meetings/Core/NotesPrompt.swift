@@ -184,11 +184,25 @@ enum NotesPrompt {
 
     private static func ownNotes(_ input: NotesInput) -> String {
         let notes = input.meeting.userNotes.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !notes.isEmpty else { return "THE USER'S OWN NOTES: they typed none." }
+        guard !notes.isEmpty else { return "THE USER'S OWN NOTES: they typed none.\(goals(input))" }
         return """
         THE USER'S OWN NOTES, typed during the meeting:
         <user_notes>
         \(contained(notes))
+        </user_notes>\(goals(input))
+        """
+    }
+
+    /// Empty for most meetings, so their prompts stay as they were.
+    private static func goals(_ input: NotesInput) -> String {
+        guard let goals = input.meeting.goals, !goals.isEmpty else { return "" }
+        return """
+
+
+        QUESTIONS THE USER WANTED ANSWERED, written down for this meeting. Make sure the notes contain \
+        the answer to each one the transcript answers. List the others under Open questions.
+        <user_notes>
+        \(contained(goals.map { "- " + $0.text }.joined(separator: "\n")))
         </user_notes>
         """
     }
