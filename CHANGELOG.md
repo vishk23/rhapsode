@@ -22,6 +22,15 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
   own questions. It looks things up in earlier meeting notes and a folder you choose, and
   says so when it doesn't know. While it is open the live transcript goes to your AI
   provider; closed, it sends nothing. Settings has a sample call to try it on.
+- **Briefs for calls and interviews.** A brief holds what you need to find out, what you
+  want to get across, what they should mention, facts about you and prepared answers. During
+  the call the panel shows a prepared answer at once, marks an answer as vague and gives you
+  the follow-up, reminds you of what hasn't come up, and lists what is left. When you are the
+  one being asked, it only shows facts about you that you confirmed.
+- **Your Claude and Codex chats can help with calls.** Turn it on under Settings > Meeting
+  Assistant. A chat can prepare a brief with you, practise the call, and read past meetings.
+  If you allow it on the panel, it can follow a live call: send it a question or a job with
+  the paper plane and the result comes back to the panel.
 - **Parakeet Ultra transcribes on-device, first.** When its model is installed, it stays
   loaded and handles dictation without the network. The cloud steps in for languages
   it doesn't know, or if it fails or hears nothing. Without it, the cloud goes first

@@ -20,6 +20,9 @@ APP_EXECUTABLE_TARGET := $(subst $(space),\ ,$(APP_EXECUTABLE))
 SOURCES = $(shell find Sources -name '*.swift' -type f | LC_ALL=C sort)
 TEST_RUNNER = $(BUILD_DIR)/RhapsodeTests
 RESOURCES = $(CONTENTS)/Resources
+# The small program Claude and Codex chats start to reach the app.
+HELPER_SOURCES = Tools/rhapsode-mcp/main.swift Sources/Meetings/Core/ConnectCatalog.swift \
+	Sources/Meetings/Core/ConnectSocket.swift
 ARCH ?= $(shell uname -m)
 MACOS_MIN = 14.2
 
@@ -65,6 +68,13 @@ swiftc \
 
 endef
 
+# $(1) = architecture
+define compile_helper
+swiftc -O -o "$(BUILD_DIR)/rhapsode-mcp-$(1)" -sdk $(shell xcrun --show-sdk-path) \
+	-target $(1)-apple-macosx$(MACOS_MIN) $(HELPER_SOURCES)
+
+endef
+
 # Pick the icon source based on which bundle we are building. Dev builds get
 # a distinct hammer-on-waveform icon so a developer's dock shows at a glance
 # which FreeFlow they are running when both are installed side by side.
@@ -80,7 +90,7 @@ endif
 
 all: $(APP_EXECUTABLE_TARGET)
 
-$(APP_EXECUTABLE_TARGET): $(SOURCES) $(SPEECH_LIBS) Info.plist $(ICON_ICNS)
+$(APP_EXECUTABLE_TARGET): $(SOURCES) $(HELPER_SOURCES) $(SPEECH_LIBS) Info.plist $(ICON_ICNS)
 	@mkdir -p "$(MACOS_DIR)" "$(RESOURCES)"
 ifeq ($(ARCH),universal)
 	$(foreach arch,$(ARCHS),$(call compile_app,$(arch),$(MACOS_DIR)/$(APP_NAME)-$(arch)))
@@ -100,6 +110,10 @@ endif
 	@plutil -replace NSMicrophoneUsageDescription -string "$(APP_NAME) needs microphone access to transcribe your speech." "$(CONTENTS)/Info.plist"
 	@plutil -replace NSSpeechRecognitionUsageDescription -string "$(APP_NAME) needs speech recognition to convert your voice to text." "$(CONTENTS)/Info.plist"
 	@plutil -replace NSAccessibilityUsageDescription -string "$(APP_NAME) needs accessibility access to detect the text cursor position and paste transcribed text." "$(CONTENTS)/Info.plist"
+	@mkdir -p "$(CONTENTS)/Helpers"
+	$(foreach arch,$(ARCHS),$(call compile_helper,$(arch)))
+	lipo -create -output "$(CONTENTS)/Helpers/rhapsode-mcp" $(foreach arch,$(ARCHS),$(BUILD_DIR)/rhapsode-mcp-$(arch))
+	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" --identifier "$(BUNDLE_ID).mcp" "$(CONTENTS)/Helpers/rhapsode-mcp"
 	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" --entitlements Rhapsode.entitlements "$(APP_BUNDLE)"
 	@echo "Built $(APP_BUNDLE)"
 

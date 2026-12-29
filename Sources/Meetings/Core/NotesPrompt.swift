@@ -195,8 +195,20 @@ enum NotesPrompt {
 
     /// Empty for most meetings, so their prompts stay as they were.
     private static func goals(_ input: NotesInput) -> String {
-        guard let goals = input.meeting.goals, !goals.isEmpty else { return "" }
-        return """
+        let all = input.meeting.goals ?? []
+        let owed = all.filter { $0.kind == .owe }
+        // What the user meant to say is no question the notes should answer.
+        let goals = all.filter { $0.kind != .owe && $0.kind != .say }
+        let promises = owed.isEmpty ? "" : """
+
+
+        THE USER WILL GET BACK TO THEM ABOUT THESE. Put each under the action items as theirs.
+        <user_notes>
+        \(contained(owed.map { "- " + $0.text }.joined(separator: "\n")))
+        </user_notes>
+        """
+        guard !goals.isEmpty else { return promises }
+        return promises + """
 
 
         QUESTIONS THE USER WANTED ANSWERED, written down for this meeting. Make sure the notes contain \

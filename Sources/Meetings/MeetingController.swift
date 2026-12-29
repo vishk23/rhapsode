@@ -88,10 +88,13 @@ final class MeetingController: ObservableObject {
     private var regenerationFailed: Set<UUID> = []
     private var searchable: [UUID: String] = [:]
 
+    let baseDirectory: URL
+
     init(
         baseDirectory: URL = AppState.appSupportBaseDirectory(), parts: MeetingCaptureParts = .mac,
         notesProvider: @escaping () -> NotesProvider = NotesProvider.current
     ) {
+        self.baseDirectory = baseDirectory
         store = MeetingStore(baseDirectory: baseDirectory)
         self.parts = parts
         self.notesProvider = notesProvider
@@ -509,6 +512,8 @@ final class MeetingController: ObservableObject {
     func setGoals(_ goals: [MeetingGoal], for id: UUID) {
         update(id, saveAfter: Self.typingSaveDelay) { $0.goals = goals.isEmpty ? nil : goals }
     }
+
+    func setBrief(_ brief: MeetingBrief, for id: UUID) { update(id) { $0.brief = brief } }
 
     func rename(_ id: UUID, to title: String) {
         update(id, saveAfter: Self.typingSaveDelay) { $0.title = title }

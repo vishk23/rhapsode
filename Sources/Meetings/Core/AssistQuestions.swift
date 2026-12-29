@@ -12,6 +12,20 @@ enum AssistQuestions {
         return nil
     }
 
+    /// Everything asked in one go, as one text: "How did you build it? And how big was the team?"
+    static func all(in text: String) -> String? {
+        guard let last = latest(in: text) else { return nil }
+        let questions = sentences(of: text).filter(isQuestion).suffix(4)
+        return questions.count > 1 ? questions.joined(separator: " ") : last
+    }
+
+    /// "Do you have any questions for us?"
+    static func invitesQuestions(_ text: String) -> Bool {
+        let plain = words(of: text).joined(separator: " ")
+        return ["questions for us", "questions for me", "questions do you have", "anything you'd like to ask", "ask us anything", "want to ask us"]
+            .contains(where: plain.contains)
+    }
+
     static func isQuestion(_ sentence: String) -> Bool {
         let words = words(of: sentence)
         guard words.count >= 3 else { return false }

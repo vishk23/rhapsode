@@ -5,15 +5,23 @@ import SwiftUI
 struct AssistantView: View {
     @ObservedObject var assistant: MeetingAssistant
     @ObservedObject var session: AssistSession
+    @ObservedObject var desk: ConnectDesk
     @State private var question = ""
+
+    init(assistant: MeetingAssistant, session: AssistSession) {
+        self.assistant = assistant
+        self.session = session
+        desk = assistant.desk
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
-            AssistGoals(session: session, previous: assistant.isSample ? [] : assistant.previousGoals)
+            AssistGoals(assistant: assistant, session: session)
                 .padding(12)
             Divider()
+            if let chat = desk.asking { permission(chat) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if let problem = session.problem { MeetingNotice(kind: .warning, text: problem) }
@@ -24,7 +32,10 @@ struct AssistantView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(session.board.cards) { card in
-                        AssistCardView(card: card, onRetry: { session.retry(card.id) }, onDismiss: { session.dismiss(card.id) })
+                        AssistCardView(
+                            card: card, chat: desk.allowed?.name, onRetry: { session.retry(card.id) },
+                            onDismiss: { session.dismiss(card.id) }, onOwe: { session.owe(card.id) },
+                            onSend: { desk.send(card.title, card: card.id) })
                             .transition(.opacity)
                     }
                 }
@@ -60,29 +71,74 @@ struct AssistantView: View {
         .background(DragArea())
     }
 
+    private func permission(_ chat: ConnectDesk.Chat) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(chat.name) wants to follow this call. It will read the transcript and can show you results here.")
+                .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Allow") { desk.answer(chat.id, allow: true) }.buttonStyle(.borderedProminent)
+                Button("Not now") { desk.answer(chat.id, allow: false) }
+            }
+            .controlSize(.small)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(0.1))
+    }
+
+    private func chatStatus(_ chat: ConnectDesk.Chat) -> some View {
+        // Whether it is still there also depends on how long ago it was heard from.
+        TimelineView(.periodic(from: .now, by: 5)) { _ in
+            let (text, color): (String, Color) = switch desk.status {
+            case .working: ("\(chat.name) is working", .orange)
+            case .gone: ("\(chat.name) stopped listening. Tell it to go on in its chat.", .red)
+            case .listening, .none: ("\(chat.name) is listening. The arrow sends it something.", .green)
+            }
+            HStack(spacing: 6) {
+                Circle().fill(color).frame(width: 6, height: 6).accessibilityHidden(true)
+                Text(text).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
     private var footer: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 8) {
+            if let chat = desk.allowed { chatStatus(chat) }
+            HStack(spacing: 6) {
                 quick("What do I say?", "Something to say to what they said last", session.whatToSay)
                 quick("Catch me up", "What is being discussed right now", session.catchUp)
+                quick("What\u{2019}s left?", "What on your list hasn't come up yet", session.whatsLeft)
             }
-            TextField("Ask about this meeting", text: $question)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
+            HStack(spacing: 6) {
+                TextField("Ask about this meeting", text: $question)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .onSubmit {
+                        session.ask(question)
+                        question = ""
+                    }
+                if let chat = desk.allowed {
+                    Button {
+                        desk.send(question)
+                        question = ""
+                    } label: { Image(systemName: "paperplane").font(.system(size: 12)) }
+                    .buttonStyle(.plain)
+                    .disabled(question.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .help("Send this to \(chat.name), with what was just said")
+                    .accessibilityLabel("Send to \(chat.name)")
+                }
+            }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
-                .onSubmit {
-                    session.ask(question)
-                    question = ""
-                }
         }
         .padding(10)
     }
 
     private func quick(_ title: String, _ help: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 12, weight: .medium)).frame(maxWidth: .infinity).padding(.vertical, 5)
+            Text(title).font(.system(size: 11.5, weight: .medium)).lineLimit(1).frame(maxWidth: .infinity).padding(.vertical, 5)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.08)))
                 .contentShape(Rectangle())
         }
@@ -92,24 +148,60 @@ struct AssistantView: View {
 }
 
 private struct AssistGoals: View {
+    @ObservedObject var assistant: MeetingAssistant
     @ObservedObject var session: AssistSession
-    let previous: [MeetingGoal]
     @State private var draft = ""
+    @State private var showsQuestions = false
     @State private var hovered: UUID?
+
+    private var previous: [MeetingGoal] { assistant.isSample ? [] : assistant.previousGoals }
+
+    private struct Group: Identifiable {
+        let title: String
+        let goals: [MeetingGoal]
+        var id: String { title }
+    }
+
+    /// Being interviewed, the user's own questions stay folded away until it is their turn.
+    private var hidesQuestions: Bool { session.brief?.role == .answering && !session.isTurnToAsk && !showsQuestions }
+
+    private var groups: [Group] {
+        let isAnswering = session.brief?.role == .answering
+        func group(_ title: String, _ belongs: (MeetingGoal.Kind) -> Bool) -> Group {
+            Group(title: title, goals: session.goals.filter { belongs($0.kind ?? .ask) })
+        }
+        let ask = group(isAnswering ? "Ask them" : "Find out") { $0 == .ask }
+        let say = group("Get across") { $0 == .say }
+        let expect = group("They should mention") { $0 == .expect }
+        let owe = group("You\u{2019}ll get back to them") { $0 == .owe }
+        let order = isAnswering ? (hidesQuestions ? [say, owe] : [ask, say, expect, owe]) : [ask, expect, say, owe]
+        return order.filter { !$0.goals.isEmpty }
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Find out").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
+            if groups.isEmpty, !hidesQuestions { heading("Find out") }
             // A long list scrolls by itself, so new answers below always stay in view.
-            if !session.goals.isEmpty {
+            if !groups.isEmpty {
                 ViewThatFits(in: .vertical) {
                     list.frame(maxWidth: .infinity, alignment: .leading)
                     ScrollView { list }
                 }
                 .frame(maxHeight: 130)
-                .fixedSize(horizontal: false, vertical: session.goals.count <= 3)
+                .fixedSize(horizontal: false, vertical: groups.count == 1 && groups[0].goals.count <= 3)
             }
+            if hidesQuestions {
+                let count = session.goals.filter { ($0.kind == .ask || $0.kind == nil || $0.kind == .expect) && !$0.isSettled }.count
+                if count > 0 {
+                    Button("\(count == 1 ? "1 question" : "\(count) questions") for them") { showsQuestions = true }
+                        .buttonStyle(.link).font(.system(size: 12)).help("Opens by itself when they ask whether you have questions")
+                }
+            }
+            if session.brief == nil, !assistant.isSample { briefPicker }
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Image(systemName: "plus.circle").foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField("Add a question you need answered", text: $draft, axis: .vertical)
@@ -121,7 +213,7 @@ private struct AssistGoals: View {
                     }
             }
             .font(.system(size: 12.5))
-            if session.goals.isEmpty, !previous.isEmpty {
+            if session.goals.isEmpty, session.brief == nil, assistant.suggestedBrief == nil, !previous.isEmpty {
                 Button("Use the \(previous.count == 1 ? "question" : "\(previous.count) questions") from last time") {
                     session.addGoals(previous.map(\.text).joined(separator: "\n"))
                 }
@@ -132,9 +224,36 @@ private struct AssistGoals: View {
         }
     }
 
+    @ViewBuilder private var briefPicker: some View {
+        if let brief = assistant.suggestedBrief {
+            Button { assistant.use(brief) } label: {
+                Label("Use \u{201C}\(brief.title)\u{201D}", systemImage: "doc.text").lineLimit(1).truncationMode(.middle)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("The brief you prepared for this call")
+        } else if !assistant.briefs.isEmpty {
+            Menu("Use a brief") {
+                ForEach(assistant.briefs.prefix(15)) { brief in Button(brief.title) { assistant.use(brief) } }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .font(.system(size: 12))
+        }
+    }
+
     private var list: some View {
         VStack(alignment: .leading, spacing: 7) {
-            ForEach(session.goals) { goal in
+            ForEach(groups) { group in
+                heading(group.title)
+                rows(group.goals)
+            }
+        }
+    }
+
+    private func rows(_ goals: [MeetingGoal]) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(goals) { goal in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Button { session.toggleGoal(goal.id) } label: {
                         Image(systemName: goal.isSettled ? "checkmark.circle.fill" : "circle")
@@ -145,6 +264,10 @@ private struct AssistGoals: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(goal.text).foregroundStyle(goal.isSettled ? .secondary : .primary)
                         if let answer = goal.answer { Text(answer).fontWeight(.medium) }
+                        if let heard = goal.heard, !goal.isSettled {
+                            Text("Vague: \(heard)").foregroundStyle(.orange)
+                            if let followUp = goal.followUp { Text(followUp).fontWeight(.medium) }
+                        }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
@@ -164,19 +287,39 @@ private struct AssistGoals: View {
 
 private struct AssistCardView: View {
     let card: AssistCard
+    /// The chat that things can be sent to.
+    let chat: String?
     let onRetry: () -> Void
     let onDismiss: () -> Void
+    let onOwe: () -> Void
+    let onSend: () -> Void
     @State private var isHovered = false
+
+    private var isPrompt: Bool { card.kind == .suggestion || card.kind == .reminder }
+    private var isSummary: Bool { card.kind == .asked && (card.title == "Catch me up" || card.title == "What's left") }
+
+    private func action(_ icon: String, _ help: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 18, height: 16).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 // For a suggestion the question is the message; elsewhere it is only the subject.
-                Text(card.kind == .suggestion ? "Worth asking" : card.title)
+                Text(card.kind == .suggestion ? "Worth asking" : card.kind == .reminder ? "Before you finish" : card.title)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(3)
                 Spacer(minLength: 0)
+                if !isPrompt, !isSummary {
+                    if let chat, card.kind != .chat { action("paperplane", "Send to \(chat)", onSend) }
+                    action("clock.arrow.circlepath", "Get back to them later", onOwe)
+                }
                 Button(action: onDismiss) { Image(systemName: "xmark").font(.system(size: 9)).foregroundStyle(.secondary) }
                     .buttonStyle(.plain)
                     .opacity(isHovered ? 1 : 0)
@@ -184,13 +327,21 @@ private struct AssistCardView: View {
             }
             switch card.state {
             case .working:
-                ProgressView().controlSize(.small)
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.small)
+                    if card.kind == .chat {
+                        Text(card.text.isEmpty ? "Sent" : card.text).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Text(card.startedAt, style: .timer).font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing).frame(width: 40)
+                    }
+                }
             case .failed(let message):
                 HStack(alignment: .firstTextBaseline) {
                     Text(message).font(.system(size: 12)).foregroundStyle(.secondary)
                     Button("Try again", action: onRetry).buttonStyle(.link).font(.system(size: 12))
                 }
-            case .done where card.kind == .suggestion:
+            case .done where isPrompt:
                 Text(card.title).font(.system(size: 14, weight: .medium))
                 if !card.text.isEmpty { Text(card.text).font(.system(size: 11.5)).foregroundStyle(.secondary) }
             case .done:
@@ -202,7 +353,7 @@ private struct AssistCardView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 9).fill(
-            card.kind == .suggestion ? Color.accentColor.opacity(0.1) : Color.primary.opacity(0.05)))
+            card.kind == .reminder ? Color.orange.opacity(0.14) : isPrompt ? Color.accentColor.opacity(0.1) : Color.primary.opacity(0.05)))
         .onHover { isHovered = $0 }
     }
 
@@ -273,6 +424,8 @@ struct MeetingAssistantSettings: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            ConnectSettings(assistant: assistant)
             Divider()
             HStack {
                 Text("See it work on a made-up call. Nothing is recorded.")

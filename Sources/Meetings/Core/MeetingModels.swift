@@ -32,6 +32,8 @@ public struct Meeting: Codable, Identifiable, Equatable, Sendable {
     public var systemAudioFile: String?
     /// Questions the user wanted answered. Optional because older meetings have none on disk.
     public var goals: [MeetingGoal]?
+    /// The brief used for it, as it was then.
+    public var brief: MeetingBrief?
 
     public init(
         id: UUID = UUID(), title: String, createdAt: Date = Date(), duration: TimeInterval = 0,

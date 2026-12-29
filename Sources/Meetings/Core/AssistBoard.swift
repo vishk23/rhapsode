@@ -9,6 +9,10 @@ struct AssistCard: Identifiable, Equatable, Sendable {
         case suggestion
         /// Something the user asked the assistant.
         case asked
+        /// From the brief: something that should have come up by now.
+        case reminder
+        /// Sent to, or posted by, the user's own chat.
+        case chat
     }
     enum State: Equatable, Sendable { case working, done, failed(String) }
 
@@ -21,6 +25,9 @@ struct AssistCard: Identifiable, Equatable, Sendable {
     var state: State = .done
     /// Meeting time.
     var time: TimeInterval
+    /// The checklist item a reminder is about.
+    var goal: UUID?
+    var startedAt = Date()
 }
 
 /// The cards on show and the rules for adding and dropping them.
@@ -30,6 +37,8 @@ struct AssistBoard: Equatable {
     private static let maxSuggestions = 2
     /// A suggestion about something said this long ago has been overtaken.
     private static let suggestionLife: TimeInterval = 240
+    /// An answer is being read out for about this long: nothing may push it down.
+    private static let readingTime: TimeInterval = 30
 
     /// Newest first.
     private(set) var cards: [AssistCard] = []
@@ -38,15 +47,30 @@ struct AssistBoard: Equatable {
 
     /// False if the same thing was there before.
     mutating func add(_ card: AssistCard) -> Bool {
-        if card.kind != .asked {
+        if card.kind == .answer || card.kind == .suggestion {
             guard !history.contains(where: { AssistQuestions.isSame($0, card.title) }) else { return false }
             history.append(card.title)
         }
-        cards.insert(card, at: 0)
-        let extra = cards.filter { $0.kind == .suggestion }.dropFirst(Self.maxSuggestions).map(\.id)
+        insert(card, now: card.time)
+        let extra = [AssistCard.Kind.suggestion, .reminder].flatMap { kind in
+            cards.filter { $0.kind == kind }.dropFirst(Self.maxSuggestions).map(\.id)
+        }
         cards.removeAll { extra.contains($0.id) }
         if cards.count > Self.maxCards { cards.removeLast(cards.count - Self.maxCards) }
         return true
+    }
+
+    private mutating func insert(_ card: AssistCard, now: TimeInterval) {
+        let isUrgent = card.kind == .answer || card.kind == .asked
+        let isReading = cards.first.map { $0.kind == .answer && now - $0.time < Self.readingTime } ?? false
+        cards.insert(card, at: isReading && !isUrgent ? 1 : 0)
+    }
+
+    /// Brings a card that has news back into view.
+    mutating func raise(_ id: UUID, now: TimeInterval) {
+        guard let card = cards.first(where: { $0.id == id }), cards.first?.id != id else { return }
+        cards.removeAll { $0.id == id }
+        insert(card, now: now)
     }
 
     mutating func update(_ id: UUID, _ change: (inout AssistCard) -> Void) {
@@ -64,10 +88,12 @@ struct AssistBoard: Equatable {
     }
 
     /// Drops suggestions the user has just asked, and old ones.
-    mutating func tidy(now: TimeInterval, saidByUser: String) {
+    mutating func tidy(now: TimeInterval, saidByUser: String, settled: Set<UUID> = []) {
         let sentences = AssistQuestions.sentences(of: saidByUser)
         cards.removeAll { card in
-            guard card.kind == .suggestion else { return false }
+            if let goal = card.goal, settled.contains(goal) { return true }
+            guard card.kind == .suggestion || card.kind == .reminder else { return false }
+            if card.kind == .reminder { return sentences.contains { AssistQuestions.isSame($0, card.title) } }
             return now - card.time > Self.suggestionLife
                 || sentences.contains { AssistQuestions.isSame($0, card.title) }
         }
